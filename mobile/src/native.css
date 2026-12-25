@@ -3,26 +3,33 @@ html, body {
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
 }
+body {
+  padding-top: env(safe-area-inset-top, 0px);
+}
 
-/* 闹钟状态条：挂在 header.bar 内部作为第二行（仅 native-app），继承顶栏吸顶与点外排除白名单 */
+/* 闹钟状态条：挂在 header.bar 内部作为第二行（仅 native-app），继承顶栏吸顶与点外排除白名单。
+   窄屏 style.css 给 .brand/.hs/.mdaily-btn 排了 order 1~2，状态条必须 order:4 才能排在品牌行之后 */
 html.native-app header.bar {
+  /* 滚动吸顶时同样让开系统状态栏（仅给 body 加 padding-top 时 sticky 顶栏会重新钻到时钟下） */
+  top: env(safe-area-inset-top, 0px);
   flex-wrap: wrap;
   row-gap: 0;
 }
 .native-alarm-bar {
-  flex: 1 1 100%;
+  order: 4;
+  flex: 0 0 100%;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 6px -10px -8px;
-  padding: 4px 10px;
-  background: rgba(245, 197, 24, 0.12);
+  margin: 6px 0 0;
+  padding: 4px 0 0;
+  background: transparent;
   border-top: 1px dashed rgba(26, 26, 24, 0.18);
   font-size: 12px;
   line-height: 1.35;
 }
 html[data-theme="dark"] .native-alarm-bar {
-  background: rgba(245, 197, 24, 0.1);
   border-top-color: rgba(255, 255, 255, 0.12);
 }
 .native-alarm-bar .nab-icon {

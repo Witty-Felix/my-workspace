@@ -4,12 +4,16 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "auto"
   },
   "plugins": {
     "LocalNotifications": {
       "smallIcon": "ic_stat_notification",
       "iconColor": "#F5C518"
+    },
+    "StatusBar": {
+      "overlaysWebView": false
     }
   }
 }

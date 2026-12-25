@@ -39,6 +39,8 @@ const state = {
   removedDelivered: [],
   changeExactCalls: 0,
   refreshFeedCalls: 0,
+  getPendingFail: false,
+  overlaysCalls: [],
   broadcastPosted: [],
   lnListeners: {},
   appListeners: {},
@@ -122,34 +124,41 @@ const sandbox = {
 };
 
 sandbox.window = sandbox;
+// 真机 Capacitor Android 注入结构：window.Capacitor.Plugins.<名>（没有 registerPlugin！）
 sandbox.window.Capacitor = {
-  registerPlugin(name) {
-    if (name === 'LocalNotifications') {
-      return {
-        checkPermissions: async () => ({ display: state.perm }),
-        requestPermissions: async () => ({ display: state.perm }),
-        checkExactNotificationSetting: async () => ({ exact_alarm: state.exact }),
-        changeExactNotificationSetting: async () => { state.changeExactCalls++; state.exact = 'granted'; return { exact_alarm: 'granted' }; },
-        createChannel: async (ch) => { state.channelCreated.push(ch); },
-        deleteChannel: async (arg) => { state.channelDeleted.push(arg.id); },
-        cancel: async ({ notifications }) => {
-          state.cancelCalls.push(notifications.map((n) => n.id));
-          notifications.forEach((n) => state.pendingStore.delete(Number(n.id)));
-        },
-        schedule: async ({ notifications }) => {
-          state.scheduleCalls.push(notifications.map((n) => ({ ...n })));
-          notifications.forEach((n) => state.pendingStore.set(n.id, JSON.parse(JSON.stringify({ ...n, schedule: { ...n.schedule, at: n.schedule.at.toISOString() } }))));
-        },
-        getPending: async () => ({ notifications: Array.from(state.pendingStore.values()).map((n) => JSON.parse(JSON.stringify(n))) }),
-        removeDeliveredNotifications: async ({ notifications }) => { state.removedDelivered.push(...notifications.map((n) => n.id)); },
-        addListener: (ev, cb) => { state.lnListeners[ev] = cb; }
-      };
+  DEBUG: false,
+  Plugins: {
+    LocalNotifications: {
+      checkPermissions: async () => ({ display: state.perm }),
+      requestPermissions: async () => ({ display: state.perm }),
+      checkExactNotificationSetting: async () => ({ exact_alarm: state.exact }),
+      changeExactNotificationSetting: async () => { state.changeExactCalls++; state.exact = 'granted'; return { exact_alarm: 'granted' }; },
+      createChannel: async (ch) => { state.channelCreated.push(ch); },
+      deleteChannel: async (arg) => { state.channelDeleted.push(arg.id); },
+      cancel: async ({ notifications }) => {
+        state.cancelCalls.push(notifications.map((n) => n.id));
+        notifications.forEach((n) => state.pendingStore.delete(Number(n.id)));
+      },
+      schedule: async ({ notifications }) => {
+        state.scheduleCalls.push(notifications.map((n) => ({ ...n })));
+        notifications.forEach((n) => state.pendingStore.set(n.id, JSON.parse(JSON.stringify({ ...n, schedule: { ...n.schedule, at: n.schedule.at.toISOString() } }))));
+      },
+      getPending: async () => {
+        if (state.getPendingFail) throw new Error('pending fail');
+        return { notifications: Array.from(state.pendingStore.values()).map((n) => JSON.parse(JSON.stringify(n))) };
+      },
+      removeDeliveredNotifications: async ({ notifications }) => { state.removedDelivered.push(...notifications.map((n) => n.id)); },
+      addListener: (ev, cb) => { state.lnListeners[ev] = cb; }
+    },
+    App: {
+      addListener: (ev, cb) => { state.appListeners[ev] = cb; },
+      minimizeApp: () => { state.minimized++; }
+    },
+    StatusBar: {
+      setOverlaysWebView: async (arg) => { state.overlaysCalls.push(arg); },
+      setBackgroundColor: async () => {},
+      setStyle: async () => {}
     }
-    if (name === 'App') {
-      return { addListener: (ev, cb) => { state.appListeners[ev] = cb; }, minimizeApp: () => { state.minimized++; } };
-    }
-    if (name === 'StatusBar') return { setBackgroundColor: async () => {}, setStyle: async () => {} };
-    return {};
   }
 };
 
@@ -283,6 +292,34 @@ assert(state.barText.textContent.includes('精确闹钟权限未开启') && stat
 state.barEl._fire('perm');
 await sleep(20);
 assert(state.changeExactCalls === 1 && state.exact === 'granted', '点击「开精确闹钟」调用插件 changeExactNotificationSetting 跳系统授权');
+
+assert(typeof sandbox.window.Capacitor.registerPlugin === 'undefined' && state.overlaysCalls.some((a) => a && a.overlay === false), '真机结构（无 registerPlugin）可取到插件，并调用 setOverlaysWebView 关闭内容覆盖状态栏');
+
+const savedLn = sandbox.window.Capacitor.Plugins.LocalNotifications;
+sandbox.window.Capacitor.Plugins.LocalNotifications = undefined;
+await sandbox.WBNativeAlarm.syncNow();
+assert(state.barText.textContent.includes('原生通知组件未就绪') && !state.barText.textContent.includes('（点右侧刷新重试）') && !state.barText.textContent.includes('正在同步'), '原生组件缺失时状态条给明确错误且不追加矛盾后缀，不再卡在「正在同步」');
+sandbox.window.Capacitor.Plugins.LocalNotifications = savedLn;
+
+assert(typeof sandbox.WBPlugin === 'function' && sandbox.WBPlugin('LocalNotifications') === sandbox.window.Capacitor.Plugins.LocalNotifications, '桥导出的 WBPlugin 统一供闹钟模块复用取插件');
+
+const schedBeforePendingFail = state.scheduleCalls.length;
+state.getPendingFail = true;
+await sandbox.WBNativeAlarm.syncNow();
+state.getPendingFail = false;
+assert(state.scheduleCalls.length === schedBeforePendingFail && state.barText.textContent.includes('读取系统闹钟失败') && !state.barText.textContent.includes('pending fail'), 'getPending 失败走中文错误提示，不把空列表当 pending 全量重排');
+
+// 窄屏顶栏 order 与安全区位（防状态条排到品牌行前面、压住系统状态栏；吸顶栏同样让开状态栏）
+const css = fs.readFileSync(path.join(here, '../src/native.css'), 'utf8');
+assert(css.includes('order: 4') && css.includes('env(safe-area-inset-top'), '状态条 order:4 排在品牌行之后，且 body 有顶部安全区');
+assert(/header\.bar\s*\{[^}]*top:\s*env\(safe-area-inset-top/.test(css), '吸顶顶栏 top 也让开系统状态栏（滚动后不钻回时钟下）');
+const cfg = JSON.parse(fs.readFileSync(path.join(here, '../capacitor.config.json'), 'utf8'));
+assert(cfg.android && cfg.android.adjustMarginsForEdgeToEdge === 'auto' && cfg.plugins && cfg.plugins.StatusBar && cfg.plugins.StatusBar.overlaysWebView === false, 'Capacitor 配置开启 edge-to-edge 自动边距且状态栏不覆盖 WebView');
+
+// 机械护栏：单测 mock 的 Capacitor 结构必须跟随 AAR 真实注入脚本，禁止臆造 API 掩盖真机失效
+const aarBridge = fs.readFileSync(path.join(here, '../node_modules/@capacitor/android/capacitor/src/main/assets/native-bridge.js'), 'utf8');
+const aarHasRegisterPlugin = /\bregisterPlugin\b/.test(aarBridge);
+assert(aarHasRegisterPlugin === (typeof sandbox.window.Capacitor.registerPlugin === 'function'), '单测 mock 的 Capacitor 插件结构与 AAR 源码一致（源码无 registerPlugin，mock 亦无）');
 
 // 图标与打包脚本静态约束检查
 const pkgJson = JSON.parse(fs.readFileSync(path.join(here, '../package.json'), 'utf8'));

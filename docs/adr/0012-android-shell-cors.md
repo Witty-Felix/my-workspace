@@ -19,11 +19,13 @@ App 内页面源是 `https://localhost`，请求生产域名属于跨源。原�
 - **系统本地闹钟（`native-alarm.js`）**：通过 `@capacitor/local-notifications` 排系统提醒，与网页 `alarm.js` 分工如下：
   - 通知渠道用 `wb-alarm-v2`（`importance: 4` 标准 HIGH、`sound: wb_ringtone.mp3` 24 秒连续铃音、震动+呼吸灯；旧渠道 `wb-alarm` 主动 `deleteChannel`，因 Android 渠道创建后锁死声音与重要性不可改参数）。
   - **只排未来时刻**（未来 14 天、未完成、`alarmDueMs` 计算到期毫秒），通知 `id` 由 `kind:recId:dateStr:time` 哈希恒定不变；过期 15 分钟内的补响统一交给网页 `alarm.js` 引擎（带 `fired` 集合去重，只响一次，杜绝桥轮询循环重响）。
-  - **增量 diff + 并发锁**：用 `ln.getPending()` 取系统真实待触发列表做 diff，未变化项绝不 cancel/重排（不掐断在播铃声、不在 cancel→schedule 间隙漏响）；只清理业务 id 区间 `1..1900000000` 内已不在目标列表的 pending，试听测试通知（`1999999001`）不受影响；同步序号 `syncSeq` 丢弃过期慢响应。
+  - **增量 diff + 并发锁**：用 `ln.getPending()` 取系统真实待触发列表做 diff，未变化项绝不 cancel/重排（不掐断在播铃声、不在 cancel→schedule 间隙漏响）；只清理业务 id 区间 `1..1900000000` 内已不在目标列表的 pending，试听测试通知（`1999999001`）不受影响；同步序号 `syncSeq` 丢弃过期慢响应；`getPending()` 失败不兜底为空列表（避免全量重排），走错误提示。
+  - **插件取用与容错**：Capacitor Android 真机注入的是 `window.Capacitor.Plugins.<名>`（`JSExport.getGlobalJS/getPluginJS` 生成，**没有 `registerPlugin`**，单测 mock 必须照真机结构）；桥导出 `WBPlugin(name)` 供两模块共用。同步 8 秒超时、缺原生组件都落到可见错误文案并可在刷新后自愈，不再静默卡在「正在同步」；通知监听在拿到插件后幂等绑定。
   - **前台分工**：App 可见（非 `document.hidden`）收到普通业务 `localNotificationReceived` 时，立即 `removeDeliveredNotifications` 撤系统通知停系统音，并调 `WBAlarm.refreshFeedNow()` 拉线上最新 feed（覆盖别端刚设的闹钟），让网页响铃卡接棒响铃（保留「10 分钟后再响 / 知道了」交互）；试听通知（`extra.test`）在前台也保留系统铃声，方便真实验证。
   - **点通知去重**：`localNotificationActionPerformed` 取 `extra.ikey`（格式与 ADR-0011 `bid@毫秒` 一致），经既有 `BroadcastChannel('wb-alarm')` 发 `{ type: 'fired', key }`，网页收到后标记 `fired` 并关闭响铃卡，不再重响。
   - **权限**：除 `POST_NOTIFICATIONS` 外，调插件 `checkExactNotificationSetting` 检测精确闹钟权限；被拒时状态条给出「开精确闹钟」按钮调 `changeExactNotificationSetting` 跳系统设置授权。
-  - **状态条与按键**：App 内动态插入 `.native-alarm-bar` 作为 `header.bar` 的子元素（继承 `.bar` 吸顶），含「试听 / 刷新 / 去开启 / 收起」。`app/public/app.js` 两处 `onTapOutside` 白名单追加 `.native-alarm-bar`（网页中不存在该类节点，网页端行为与 DOM 完全不变），确保 App 内点状态条既不误关未置顶规划浮窗，也不触发手机规划行提前保存退出编辑。安卓返回键遇弹框优先点 `#cancelBtn` / `[data-ract="ok"]`（「知道了」），显式排除 `[data-ract="snooze"]`（ADR-0011 返回=cancel 语义）。
+  - **状态条与按键**：App 内动态插入 `.native-alarm-bar` 作为 `header.bar` 的子元素（继承 `.bar` 吸顶），窄屏 `order: 4` 独占第二行（`.brand`/`.hs`/`.mdaily-btn` 排 1~2，不设 order 会因默认 0 挤到第一行）；含「试听 / 刷新 / 去开启 / 收起」。`app/public/app.js` 两处 `onTapOutside` 白名单追加 `.native-alarm-bar`（网页中不存在该类节点，网页端行为与 DOM 完全不变），确保 App 内点状态条既不误关未置顶规划浮窗，也不触发手机规划行提前保存退出编辑。安卓返回键遇弹框优先点 `#cancelBtn` / `[data-ract="ok"]`（「知道了」），显式排除 `[data-ract="snooze"]`（ADR-0011 返回=cancel 语义）。
+  - **状态栏安全区**：`body` 与吸顶 `header.bar` 的 `top` 都留 `env(safe-area-inset-top)`（只给 body 留时，滚动后 sticky 顶栏会重新钻到时钟下）；叠加初始化调用 `StatusBar.setOverlaysWebView({ overlay: false })`、`capacitor.config.json` 的 `plugins.StatusBar.overlaysWebView: false` 与 `android.adjustMarginsForEdgeToEdge: "auto"`，覆盖 Android 15 强制 edge-to-edge 与首帧覆盖两种场景。
   - **不改动 snooze 存储**：维持 ADR-0011「snooze 只存内存、不改 `alarm.time`、关闭失效」的既定取舍；原时刻系统通知触发后不再重排，10 分钟后的 snooze 由前台网页响铃卡负责。
 
 ## Consequences

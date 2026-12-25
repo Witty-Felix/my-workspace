@@ -52,7 +52,7 @@ single-context 布局：根目录 `GLOSSARY.md` + `docs/adr/`。See `docs/agents
 
 ### Android 套壳（mobile/）
 
-改 Android 壳、打包 APK、调手机闹钟/CORS/图标前，先读 `docs/adr/0012-android-shell-cors.md`（架构与闹钟分工的唯一说明）。出可安装 APK 用 `cd mobile && npm run apk`（内部已处理中文路径构建、robocopy 同步与签名验证；签名库在本地 gitignored 文件里，备份好才能覆盖安装升级）。
+改 Android 壳、打包 APK、调手机闹钟/CORS/图标前，先读 `docs/adr/0012-android-shell-cors.md`（架构与闹钟分工的唯一说明）。出可安装 APK 用 `cd mobile && npm run apk`（内部已处理中文路径构建、robocopy 同步与签名验证；签名库在本地 gitignored 文件里，备份好才能覆盖安装升级）。改 Capacitor 插件调用或单测 mock 前，对照 AAR 真机注入源码 `JSExport.java` / `assets/native-bridge.js`：真机是 `window.Capacitor.Plugins.<名>`，没有 `registerPlugin`（单测已有机械对照断言）。
 
 做基线对照用 `git show HEAD:路径` 或临时文件备份，保持 `git stash` 栈只存用户手动暂存项（误 pop 会把历史 stash 弹进工作区）。同步构建目录用 robocopy，目录递归删除在 WorkBuddy 沙箱里会走回收站而超时。
 

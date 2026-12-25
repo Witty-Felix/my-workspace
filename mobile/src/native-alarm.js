@@ -23,10 +23,7 @@
   var TEST_NOTIF_ID = 1999999001; // 试听测试通知 id 在业务区间之外，增量 diff 不会误清它
 
   function plugin() {
-    if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
-      try { return window.Capacitor.registerPlugin('LocalNotifications'); } catch (_) { return null; }
-    }
-    return null;
+    return window.WBPlugin ? window.WBPlugin('LocalNotifications') : null;
   }
 
   function hashId(str) {
@@ -181,7 +178,7 @@
     textNode.className = 'nab-text' + (lastStatus.error ? ' nab-warn' : '');
     if (transientMsg) { textNode.textContent = transientMsg; return; }
     if (lastStatus.error) {
-      textNode.textContent = lastStatus.error + '（点右侧刷新重试）';
+      textNode.textContent = lastStatus.error;
       return;
     }
     if (!lastStatus.permission || lastStatus.permission === 'unknown') {
@@ -313,18 +310,41 @@
 
   /* ---------------- 增量同步 ---------------- */
 
+  function failNoPlugin() {
+    lastStatus.error = '原生通知组件未就绪，请重启 App';
+    renderBar();
+  }
+
+  var listenersBound = false;
+  function bindListeners(ln) {
+    if (listenersBound || !ln || !ln.addListener) return;
+    listenersBound = true;
+    ln.addListener('localNotificationReceived', onSystemNotificationReceived);
+    ln.addListener('localNotificationActionPerformed', onNotificationAction);
+  }
+
   var syncSeq = 0;
   function syncNotifications() {
     var ln = plugin();
-    if (!ln) return Promise.resolve();
+    if (!ln) {
+      failNoPlugin();
+      return Promise.resolve();
+    }
     var seq = ++syncSeq;
+    bindListeners(ln);
+    var timeout = setTimeout(function () {
+      if (seq !== syncSeq) return;
+      lastStatus.error = '系统通知响应超时，请点刷新重试';
+      renderBar();
+    }, 8000);
 
     return refreshExactPermission().then(function () {
       return ln.checkPermissions();
     }).then(function (p) {
+      if (seq !== syncSeq) { clearTimeout(timeout); return null; }
       lastStatus.permission = p.display;
       renderBar();
-      if (p.display !== 'granted') return null;
+      if (p.display !== 'granted') { clearTimeout(timeout); return null; }
       return Promise.all([
         fetch(API_BASE + '/api/alarms', { cache: 'no-store' }).then(function (r) {
           if (!r.ok) {
@@ -333,7 +353,11 @@
           }
           return r.json();
         }),
-        ln.getPending().catch(function () { return { notifications: [] }; })
+        // 不能用「失败当空列表」兜底：pending 未知时重排会把全部未变提醒都当新增，破坏增量 diff
+        ln.getPending().catch(function (e) {
+          try { console.warn('[alarm] getPending failed', e); } catch (_) {}
+          throw new Error('读取系统闹钟失败，请点刷新重试');
+        })
       ]).then(function (pair) {
         if (seq !== syncSeq) return; // 已有更新的同步请求顶掉本次，丢弃过期慢结果
         var built = computeSchedulePlan(pair[0], Date.now());
@@ -347,6 +371,7 @@
           if (seq !== syncSeq) return;
           return diff.scheduleList.length ? ln.schedule({ notifications: diff.scheduleList }) : null;
         }).then(function () {
+          clearTimeout(timeout);
           if (seq !== syncSeq) return;
           lastStatus.scheduled = built.totalValid;
           lastStatus.nextInfo = built.nextInfo;
@@ -355,6 +380,7 @@
         });
       });
     }).catch(function (err) {
+      clearTimeout(timeout);
       if (seq !== syncSeq) return;
       lastStatus.error = (err && err.message) ? err.message : '闹钟同步失败，请点刷新重试';
       renderBar();
@@ -435,11 +461,7 @@
       scheduleSync(600);
       setInterval(function () { scheduleSync(0); }, 45000);
 
-      var ln = plugin();
-      if (ln && ln.addListener) {
-        ln.addListener('localNotificationReceived', onSystemNotificationReceived);
-        ln.addListener('localNotificationActionPerformed', onNotificationAction);
-      }
+      bindListeners(plugin());
 
       var onceTap = function () {
         document.removeEventListener('pointerdown', onceTap, true);

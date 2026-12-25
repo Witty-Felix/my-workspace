@@ -36,12 +36,16 @@
     });
   };
 
+  // Capacitor Android 真机把插件挂在 window.Capacitor.Plugins.<名>，并不提供 registerPlugin；
+  // 导出为 WBPlugin 供 native-alarm.js 共用，避免两处各维护一套取插件逻辑
   function plugin(name) {
-    if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
-      try { return window.Capacitor.registerPlugin(name); } catch (_) { return null; }
-    }
+    try {
+      var cap = window.Capacitor;
+      if (cap && cap.Plugins && cap.Plugins[name]) return cap.Plugins[name];
+    } catch (_) {}
     return null;
   }
+  window.WBPlugin = plugin;
 
   function initChrome() {
     var app = plugin('App');
@@ -69,6 +73,10 @@
     }
 
     var sb = plugin('StatusBar');
+    // 让 WebView 内容区退出系统状态栏区域（与 native.css 的 env(safe-area-inset-top) 双保险）
+    if (sb && sb.setOverlaysWebView) {
+      sb.setOverlaysWebView({ overlay: false }).catch(function () {});
+    }
     function syncStatusBar() {
       if (!sb) return;
       var dark = document.documentElement.dataset.theme === 'dark';
