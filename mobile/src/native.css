@@ -1,35 +1,29 @@
-/* 仅 Android 壳内注入，网页版不加载 */
+/* 仅 Android 壳内注入，网页版不加载；不限制文本选择复制，保留备注复制能力 */
 html, body {
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  -webkit-touch-callout: none;
-}
-body {
-  -webkit-user-select: none;
-  user-select: none;
-  padding-top: env(safe-area-inset-top, 0px);
-}
-input, textarea {
-  -webkit-user-select: text;
-  user-select: text;
 }
 
-/* 闹钟状态条：仅 App 内动态插入 */
+/* 闹钟状态条：挂在 header.bar 内部作为第二行（仅 native-app），继承顶栏吸顶与点外排除白名单 */
+html.native-app header.bar {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
 .native-alarm-bar {
+  flex: 1 1 100%;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  background: #F7F3E6;
-  color: #33322C;
-  border-bottom: 1px solid #E3DEC9;
+  margin: 6px -10px -8px;
+  padding: 4px 10px;
+  background: rgba(245, 197, 24, 0.12);
+  border-top: 1px dashed rgba(26, 26, 24, 0.18);
   font-size: 12px;
   line-height: 1.35;
 }
 html[data-theme="dark"] .native-alarm-bar {
-  background: #2A2924;
-  color: #E8E5DC;
-  border-bottom-color: #3D3B34;
+  background: rgba(245, 197, 24, 0.1);
+  border-top-color: rgba(255, 255, 255, 0.12);
 }
 .native-alarm-bar .nab-icon {
   flex: none;
@@ -54,9 +48,9 @@ html[data-theme="dark"] .native-alarm-bar .nab-text.nab-warn {
 }
 .native-alarm-bar .nab-btn {
   flex: none;
-  min-height: 28px;
+  min-height: 30px;
   padding: 2px 8px;
-  border: 1px solid #D5CFC0;
+  border: 1px solid rgba(26, 26, 24, 0.25);
   border-radius: 6px;
   background: #FFFDF8;
   color: #1A1A18;
@@ -68,8 +62,8 @@ html[data-theme="dark"] .native-alarm-bar .nab-text.nab-warn {
 }
 .native-alarm-bar .nab-close {
   flex: none;
-  min-width: 28px;
-  min-height: 28px;
+  min-width: 30px;
+  min-height: 30px;
   border: none;
   background: transparent;
   color: inherit;

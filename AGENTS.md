@@ -48,7 +48,13 @@ single-context 布局：根目录 `GLOSSARY.md` + `docs/adr/`。See `docs/agents
 
 `npm run smoke` 的第 2 项是**逐字 DOM 比对**（对 HEAD 基线）：**静止态 DOM 就是基线**。它同时比对默认窄屏（800 宽，`dom-accepted.diff`）与桌面宽视口（1440×900，`dom-wide-accepted.diff`）两份基线——桌面常驻节点只在宽视口出现。有意改 DOM 或接口响应时跑 `SMOKE_ACCEPT=1 npm run smoke`，它会打印相对旧基线的增删行数，把 `app/scripts/*-accepted.diff` 和代码一起提交。拖拽态这类只在交互中出现的东西靠「运行时才生成节点」绕开。
 
-钩子在 `.githooks/pre-commit`（check + ADR 漂移 + 文档事实）。新克隆启用一次：`git config core.hooksPath .githooks`。
+钩子在 `.githooks/pre-commit`（check + ADR 漂移 + 文档事实 + Android 壳测试）。新克隆启用一次：`git config core.hooksPath .githooks`。
+
+### Android 套壳（mobile/）
+
+改 Android 壳、打包 APK、调手机闹钟/CORS/图标前，先读 `docs/adr/0012-android-shell-cors.md`（架构与闹钟分工的唯一说明）。出可安装 APK 用 `cd mobile && npm run apk`（内部已处理中文路径构建、robocopy 同步与签名验证；签名库在本地 gitignored 文件里，备份好才能覆盖安装升级）。
+
+做基线对照用 `git show HEAD:路径` 或临时文件备份，保持 `git stash` 栈只存用户手动暂存项（误 pop 会把历史 stash 弹进工作区）。同步构建目录用 robocopy，目录递归删除在 WorkBuddy 沙箱里会走回收站而超时。
 
 ### Coding standards
 

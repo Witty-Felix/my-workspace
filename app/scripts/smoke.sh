@@ -78,8 +78,11 @@ mkdir -p "$SCRATCH/old/public" "$SCRATCH/old/lib" "$SCRATCH/data-old" "$SCRATCH/
 if ! git -C "$ROOT" show "$BASE_REF:app/server.js" > "$SCRATCH/old/server.js" 2>/dev/null; then
   echo "✗ 取不到基准 $BASE_REF:app/server.js"; exit 2
 fi
-for f in index.html app.js style.css; do
-  git -C "$ROOT" show "$BASE_REF:app/public/$f" > "$SCRATCH/old/public/$f" 2>/dev/null || true
+# public/ 同样按 git ls-tree 全量递归取出：手写文件名列表曾漏拷后加的 alarm.js，
+# 导致基准页 WBAlarm 未定义而空白渲染，拿空白页当基线比对 DOM
+git -C "$ROOT" ls-tree -r --name-only "$BASE_REF:app/public" 2>/dev/null | while read -r f; do
+  mkdir -p "$SCRATCH/old/public/$(dirname "$f")"
+  git -C "$ROOT" show "$BASE_REF:app/public/$f" > "$SCRATCH/old/public/$f" 2>/dev/null || rm -f "$SCRATCH/old/public/$f"
 done
 # 基准版本若有 lib/，按原结构整目录取出（服务端 require 与 /domain.js 路由都指向它）。
 # 逐个文件列名字会漏：HEAD 的 server.js require 什么取决于 HEAD 那一刻有哪些模块
@@ -185,7 +188,9 @@ fi
 
 echo
 echo "== 3. 首屏失败重试 =="
-node "$HERE/lib/mock.js" "$MOCK_PORT" once "$NEW_PORT" > "$SCRATCH/mock.log" 2>&1 & MOCK_PID=$!
+# 与 server.js 同样用子 shell exec，让 $! 拿到 node 本体 PID；否则 Windows 下只杀掉外层 shell，
+# 旧 mock 残留占住 MOCK_PORT 并带着累计的 hits 计数污染下一次运行（曾导致后续 mock EADDRINUSE）
+(exec node "$HERE/lib/mock.js" "$MOCK_PORT" once "$NEW_PORT") > "$SCRATCH/mock.log" 2>&1 & MOCK_PID=$!
 sleep 1
 if [ -n "$BROWSER" ]; then
   if [ "${DUMP_CDP:-0}" = "1" ]; then
@@ -202,7 +207,7 @@ if [ -n "$BROWSER" ]; then
   fi
   # 持续失败：只该试两次，然后报错，不能死循环
   kill $MOCK_PID 2>/dev/null; wait $MOCK_PID 2>/dev/null
-  node "$HERE/lib/mock.js" "$MOCK_PORT" always "$NEW_PORT" > "$SCRATCH/mock2.log" 2>&1 & MOCK_PID=$!
+  (exec node "$HERE/lib/mock.js" "$MOCK_PORT" always "$NEW_PORT") > "$SCRATCH/mock2.log" 2>&1 & MOCK_PID=$!
   sleep 1
   "$BROWSER" --headless=new --disable-gpu --virtual-time-budget=3000 --dump-dom "http://127.0.0.1:$MOCK_PORT/" 2>/dev/null > "$SCRATCH/fail.html"
   cards="$(grep -o 'class="card[ "]' "$SCRATCH/fail.html" | wc -l | tr -d ' ')"

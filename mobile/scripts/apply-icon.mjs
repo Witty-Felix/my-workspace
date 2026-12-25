@@ -93,9 +93,27 @@ for (const [dir, s] of Object.entries(launcherSizes)) {
   encodePng(path.join(res, dir, 'ic_launcher.png'), s, s, makeIcon(s, 'square'));
   encodePng(path.join(res, dir, 'ic_launcher_round.png'), s, s, makeIcon(s, 'round'));
 }
+// 自适应图标前景：背景铺满画布（与 background 色一致），原图缩至中央 80%，
+// 使纸卡主体（52%×0.8≈41.6% 宽，对角半径≈29.4%）完整落入 66/108 安全圆（半径 30.55%）内不被圆形裁角。
+function makeForeground(size) {
+  const innerSize = Math.round(size * 0.8);
+  const inner = makeIcon(innerSize, 'full');
+  const out = Buffer.alloc(size * size * 4);
+  for (let i = 0; i < size * size; i++) out.set(bgRgb, i * 4);
+  const off = Math.floor((size - innerSize) / 2);
+  for (let y = 0; y < innerSize; y++) {
+    for (let x = 0; x < innerSize; x++) {
+      const so = (y * innerSize + x) * 4;
+      const doff = ((off + y) * size + (off + x)) * 4;
+      for (let c = 0; c < 3; c++) out[doff + c] = inner[so + c];
+      out[doff + 3] = 255;
+    }
+  }
+  return out;
+}
 const fgSizes = { 'mipmap-mdpi': 108, 'mipmap-hdpi': 162, 'mipmap-xhdpi': 216, 'mipmap-xxhdpi': 324, 'mipmap-xxxhdpi': 432 };
 for (const [dir, s] of Object.entries(fgSizes)) {
-  encodePng(path.join(res, dir, 'ic_launcher_foreground.png'), s, s, makeIcon(s, 'full'));
+  encodePng(path.join(res, dir, 'ic_launcher_foreground.png'), s, s, makeForeground(s));
 }
 
 // 启动页：统一用新图标背景色，居中放一枚小尺寸圆角图标

@@ -1391,7 +1391,7 @@ $('planBtn').addEventListener('click', togglePlanWin);
 // 未置顶时点外面收起；置顶后点别处既不沉也不关。
 // 用 onTapOutside：滑动页面不算「点外面」，否则触屏上一滚就把浮窗关掉了。
 // justEditedAt 见状态区：这一下如果刚结束一次编辑，就只算退出编辑，不动窗口。
-onTapOutside('.pw, .bar', () => {
+onTapOutside('.pw, .bar, .native-alarm-bar', () => {
   if (!planUi.open || planUi.pinned) return;
   if (Date.now() - justEditedAt < 500) return;
   planUi.open = false;
@@ -1913,7 +1913,7 @@ $('mPlanAdd').addEventListener('click', addMobilePlanRow);
 
 /* 手机上点空白处退编辑并保存。用 onTapOutside 过位移阈值：
    滑动页面不该把正在编辑的内容提前存掉，也不该让编辑框消失。 */
-onTapOutside('.medit,.mchk,.mdel,.pw-card-add,.mtabs', () => {
+onTapOutside('.medit,.mchk,.mdel,.pw-card-add,.mtabs,.native-alarm-bar', () => {
   if (mEditId) flushMobileEdit();
 });
 

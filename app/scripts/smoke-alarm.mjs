@@ -207,6 +207,11 @@ try {
     && !planCleared.body.plan.find((x) => x.id === planId).alarm, '规划「取消闹钟」后高亮与时刻签移除且服务端字段清掉');
 
   // 安排「取消闹钟」：按钮回到未设态，面板与高亮类都收掉
+  // 先收起规划浮窗：测试卡放在「今天」列，周五/周六靠右会被 .pw 浮窗盖住按钮，按坐标点鼠标会点在浮窗上
+  if (await hD.js(`!!document.querySelector('.pw')`)) {
+    await clickMouse(hD, `document.getElementById('planBtn')`);
+    await sleep(150);
+  }
   const c2Expr = (sel) => `Array.from(document.querySelectorAll('#week .card')).find((c) => c.querySelector('.title')?.textContent === '午后安排乙').querySelector('${sel}')`;
   await clickMouse(hD, c2Expr('.alm-btn'));
   await clickMouse(hD, c2Expr('.alm-inline .alm-preset'));

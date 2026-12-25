@@ -11,7 +11,6 @@ mobile/android/keystore/
 *.jks
 *.keystore
 keystore.properties
-mobile/icon-src/*.rgba
 .workbuddy/
 .shots/
 app/data/

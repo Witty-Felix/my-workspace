@@ -7,7 +7,7 @@
     "build:web": "node scripts/build-web.mjs",
     "sync": "npm run build:web && cap sync android",
     "test": "node scripts/test-bridge.mjs",
-    "icons": "node scripts/make-icons.mjs",
+    "icons": "node scripts/apply-icon.mjs",
     "apk": "node scripts/build-apk.mjs"
   },
   "dependencies": {
