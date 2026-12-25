@@ -36,8 +36,8 @@ done < <(find . -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort)
 
 echo
 echo "== 3. 行尾（部署打包的是工作区，工作区必须 LF）==="
-wcrlf="$(cd "$ROOT" && git ls-files --eol | awk '$2 != "w/lf" {print $NF}')"
-icrlf="$(cd "$ROOT" && git ls-files --eol | awk '$1 != "i/lf" {print $NF}')"
+wcrlf="$(cd "$ROOT" && git ls-files --eol | awk '$2 != "w/lf" && $2 != "w/-text" {print $NF}')"
+icrlf="$(cd "$ROOT" && git ls-files --eol | awk '$1 != "i/lf" && $1 != "i/-text" {print $NF}')"
 if [ -n "$wcrlf" ]; then
   bad "工作区不是 LF（打包上传的就是它，CRLF 会带进镜像）"
   printf '%s\n' "$wcrlf" | sed 's/^/      /'

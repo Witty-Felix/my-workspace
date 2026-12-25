@@ -1,0 +1,23 @@
+{
+  "name": "workbench-android-shell",
+  "version": "1.0.0",
+  "private": true,
+  "description": "周工作台 Android 套壳（Capacitor，复用 app/public，不动线上服务）",
+  "scripts": {
+    "build:web": "node scripts/build-web.mjs",
+    "sync": "npm run build:web && cap sync android",
+    "test": "node scripts/test-bridge.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "apk": "node scripts/build-apk.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/app": "7.1.2",
+    "@capacitor/core": "7.6.11",
+    "@capacitor/local-notifications": "7.0.7",
+    "@capacitor/status-bar": "7.0.6"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11"
+  }
+}

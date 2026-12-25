@@ -64,6 +64,21 @@ function cleanAlarm(raw, isPlan) {
 
 const app = express();
 app.disable('x-powered-by');
+
+// CORS：只放行 Android 套壳 WebView 的本地源（ADR-0012）。同源网页不带 Origin，响应头完全不变；
+// 预检 OPTIONS 匿名 204（不含任何数据），避免被后面的 Basic Auth 拦成 401 导致预检失败。
+const CORS_ORIGINS = new Set(['https://localhost', 'http://localhost']);
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (!origin || !CORS_ORIGINS.has(origin)) return next();
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
+
 app.use(express.json({ limit: '64kb' }));
 
 // 存活探针：故意放在鉴权之前，只回 uptime，不含任何数据
