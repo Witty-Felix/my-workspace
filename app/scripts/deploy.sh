@@ -65,7 +65,7 @@ echo
 echo "== 4. 自查四条 =="
 # ① 容器里的文件必须与本机逐字节一致
 if [ "$DRY" -eq 0 ]; then
-  for f in server.js lib/domain.js lib/store.js public/index.html public/app.js public/style.css; do
+  for f in server.js lib/domain.js lib/store.js public/index.html public/app.js public/alarm.js public/style.css; do
     local_sum="$(md5sum "$APP/$f" | cut -d' ' -f1)"
     remote_sum="$($SSH "docker exec workbench md5sum /app/$f" 2>/dev/null | cut -d' ' -f1)"
     if [ "$local_sum" = "$remote_sum" ]; then

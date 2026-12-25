@@ -166,6 +166,21 @@ else
   else
     bad "DOM 变了"; head -30 "$SCRATCH/dom.diff" | sed 's/^/      /'
   fi
+
+  # 宽视口（1440×900）单独一份基线：桌面常驻节点（如卡片上的按钮）在默认 800 宽的窄屏 dump 里不存在
+  node "$HERE/lib/dump-dom.mjs" "http://127.0.0.1:$NEW_PORT/" 1440 900 > "$SCRATCH/dom-wide-new.txt" 2>/dev/null || true
+  node "$HERE/lib/dump-dom.mjs" "http://127.0.0.1:$OLD_PORT/" 1440 900 > "$SCRATCH/dom-wide-old.txt" 2>/dev/null || true
+  if [ "$(grep -c 'class="card[ "]' "$SCRATCH/dom-wide-new.txt" || true)" -gt 0 ] && [ "$(grep -c 'class="card[ "]' "$SCRATCH/dom-wide-old.txt" || true)" -gt 0 ]; then
+    if diff -u "$SCRATCH/dom-wide-old.txt" "$SCRATCH/dom-wide-new.txt" > "$SCRATCH/dom-wide.diff"; then
+      ok "宽视口（1440）DOM 归一化后一致（卡片 $(grep -c 'class="card[ "]' "$SCRATCH/dom-wide-new.txt")）"
+    elif accept_diff "$SCRATCH/dom-wide.diff" "$APP/scripts/dom-wide-accepted.diff" "宽视口渲染结果"; then
+      :
+    else
+      bad "宽视口 DOM 变了"; head -30 "$SCRATCH/dom-wide.diff" | sed 's/^/      /'
+    fi
+  else
+    skip "宽视口 dump 为空，跳过宽视口比对"
+  fi
 fi
 
 echo

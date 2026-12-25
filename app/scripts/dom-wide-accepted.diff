@@ -1,0 +1,42 @@
+@@ -123,6 +123,13 @@
+ </i>上午</div>
+ <p class="title">夹具甲</p>
+ <p class="note">上午</p>
++<button type="button" class="alm-btn" aria-expanded="false" title="定闹钟">
++<svg class="alm-ico " width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
++<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0">
++</path>
++</svg>
++<span>定闹钟</span>
++</button>
+ </article>
+ <article class="card pm solo" tabindex="0" role="button" aria-label="下午 夹具乙" style="--tilt: 0.35deg;">
+ <button type="button" class="tick" title="标记完成" aria-label="标记完成">
+@@ -131,6 +138,13 @@
+ <i class="sdot">
+ </i>下午</div>
+ <p class="title">夹具乙</p>
++<button type="button" class="alm-btn" aria-expanded="false" title="定闹钟">
++<svg class="alm-ico " width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
++<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0">
++</path>
++</svg>
++<span>定闹钟</span>
++</button>
+ </article>
+ <button type="button" class="add" title="在 12.21 添加安排">＋</button>
+ </div>
+@@ -149,6 +163,13 @@
+ <i class="sdot">
+ </i>晚上</div>
+ <p class="title">夹具丙</p>
++<button type="button" class="alm-btn" aria-expanded="false" title="定闹钟">
++<svg class="alm-ico " width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
++<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0">
++</path>
++</svg>
++<span>定闹钟</span>
++</button>
+ </article>
+ <button type="button" class="add" title="在 12.22 添加安排">＋</button>
+ </div>

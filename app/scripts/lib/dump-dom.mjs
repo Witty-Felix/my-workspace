@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 取渲染后的 DOM，给 smoke.sh 的渲染比对兜底：本机 headless 有时 --dump-dom 输出为空。
 // 归一化方式与 smoke.sh 的 dump() 保持一致：去掉 script/link/注释与标签间空白。
-// 用法：node scripts/lib/dump-dom.mjs <url>
+// 用法：node scripts/lib/dump-dom.mjs <url> [width height]（给了宽高就用 CDP 定视口再 dump）
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +9,9 @@ import path from 'node:path';
 import { findBrowser } from './cdp.mjs';
 
 const url = process.argv[2];
-if (!url) { console.error('用法：node dump-dom.mjs <url>'); process.exit(2); }
+if (!url) { console.error('用法：node dump-dom.mjs <url> [width height]'); process.exit(2); }
+const width = Number(process.argv[3]) || 0;
+const height = Number(process.argv[4]) || 0;
 
 const browser = findBrowser();
 if (!browser) { console.error('没找到 Chrome/Edge'); process.exit(2); }
@@ -64,6 +66,13 @@ try {
   };
 
   await send('Runtime.enable');
+  if (width && height) {
+    // 默认无头视口只有 800 宽，会落进窄屏分支；桌面常驻节点要用宽视口才看得到
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await send('Page.enable');
+    await send('Page.reload');
+    await sleep(700);
+  }
   for (let i = 0; i < 40; i++) {
     if (await js('document.querySelectorAll(".card").length')) break;
     await sleep(200);

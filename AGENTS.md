@@ -42,11 +42,11 @@ single-context 布局：根目录 `GLOSSARY.md` + `docs/adr/`。See `docs/agents
 
 **看图不要自己拼 headless 命令**：用 `node app/scripts/shot.mjs <路径或URL> <输出目录> <宽> <高>`。它用 CDP Emulation 定视口（Windows 显示缩放会把 `--window-size` 放大成 492，Chromium 无头还有最小窗口宽度），量到视口不符就中止而不是出一张误导图；文件名带时间戳，避开看图工具的缓存。
 
-**四个浏览器自检，改了对应行为就必须跑，都本地、都不进 CI**：`smoke:drag`（拖拽落位）、`smoke:done`（完成态）、`smoke:plan`（周规划桌面）、`smoke:plan-mobile`（周规划手机端，390 宽）。新写自检用 `scripts/lib/harness.mjs`（带 `emulate` 定窄视口、`emptyData` 起空库），别手抄「起服务 → 等端口 → 连 CDP」那套样板。
+**浏览器自检，改了对应行为就必须跑，都本地、都不进 CI**：`smoke:drag`（拖拽落位）、`smoke:done`（完成态）、`smoke:plan`（周规划桌面）、`smoke:plan-mobile`（周规划手机端，390 宽）、`smoke:daily`（每日必做）、`smoke:alarm`（闹钟提醒，桌面 1440 鼠标 + 手机 390 真触屏）。新写自检用 `scripts/lib/harness.mjs`（带 `emulate` 定窄视口、`emptyData` 起空库），别手抄「起服务 → 等端口 → 连 CDP」那套样板。
 
 要起服务验证接口时，启停写进**同一条命令**：后台进程不跨命令存活，分开跑会拿到 `upstream connect failed`。参照 `scripts/smoke.sh` 的 `(cd app && exec env PORT=… node server.js) & … kill $!` 写法。
 
-`npm run smoke` 的第 2 项是**逐字 DOM 比对**（对 HEAD 基线）：**静止态 DOM 就是基线**。有意改 DOM 或接口响应时跑 `SMOKE_ACCEPT=1 npm run smoke`，它会打印相对旧基线的增删行数，把 `app/scripts/*-accepted.diff` 和代码一起提交。拖拽态这类只在交互中出现的东西靠「运行时才生成节点」绕开。
+`npm run smoke` 的第 2 项是**逐字 DOM 比对**（对 HEAD 基线）：**静止态 DOM 就是基线**。它同时比对默认窄屏（800 宽，`dom-accepted.diff`）与桌面宽视口（1440×900，`dom-wide-accepted.diff`）两份基线——桌面常驻节点只在宽视口出现。有意改 DOM 或接口响应时跑 `SMOKE_ACCEPT=1 npm run smoke`，它会打印相对旧基线的增删行数，把 `app/scripts/*-accepted.diff` 和代码一起提交。拖拽态这类只在交互中出现的东西靠「运行时才生成节点」绕开。
 
 钩子在 `.githooks/pre-commit`（check + ADR 漂移 + 文档事实）。新克隆启用一次：`git config core.hooksPath .githooks`。
 

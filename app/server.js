@@ -4,7 +4,7 @@ const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
 // 领域常量与排序规则：与浏览器共用同一份（app/lib/domain.js）
-const { SLOTS, compareArrangements, groupKey, byOrder, normalizeOrder, placeItem } = require('./lib/domain');
+const { SLOTS, compareArrangements, groupKey, byOrder, normalizeOrder, placeItem, isYmd, isTimeHHmm, alarmFeedEntry } = require('./lib/domain');
 // 存储层：安排数据怎么落盘、怎么读回（app/lib/store.js）
 const store = require('./lib/store');
 
@@ -20,14 +20,6 @@ if (!AUTH_OFF && (!AUTH_USER || !AUTH_PASS)) {
 }
 
 // ---------- 校验 ----------
-
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function isDate(s) {
-  if (typeof s !== 'string' || !DATE_RE.test(s)) return false;
-  const d = new Date(s + 'T00:00:00Z');
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-}
 
 function cleanText(s, max) {
   if (typeof s !== 'string') return '';
@@ -48,6 +40,24 @@ function isWeek(s) {
   if (typeof s !== 'string' || !WEEK_RE.test(s)) return false;
   const w = Number(s.slice(6));
   return w >= 1 && w <= 53;
+}
+
+// 「闹钟」入参清洗（内嵌在安排 / 规划条目里的可选稀疏字段）：
+// 返回 undefined = 请求没传该字段（不动）；null = 清除（删字段）；对象 = 规范化结果。
+// 非法抛 Error，由调用处在「字段赋值之前」统一转 400，保证不会出现半写字段
+function cleanAlarm(raw, isPlan) {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('闹钟格式不对，请重新选择提醒时间');
+  }
+  if (!isTimeHHmm(raw.time)) {
+    throw new Error('闹钟时间要写成 14:30 这样的 24 小时格式');
+  }
+  if (isPlan && !isYmd(raw.date)) {
+    throw new Error('提醒日期不对，请先点选周几再保存');
+  }
+  return isPlan ? { date: raw.date, time: raw.time } : { time: raw.time };
 }
 
 // ---------- 应用 ----------
@@ -82,7 +92,7 @@ app.use((req, res, next) => {
 
 app.get('/api/items', (req, res) => {
   const { from, to, week } = req.query;
-  if (!isDate(from) || !isDate(to)) return res.status(400).json({ error: 'from/to 需为 YYYY-MM-DD' });
+  if (!isYmd(from) || !isYmd(to)) return res.status(400).json({ error: 'from/to 需为 YYYY-MM-DD' });
   if (from > to) return res.status(400).json({ error: 'from 不能晚于 to' });
   if (week !== undefined && !isWeek(week)) return res.status(400).json({ error: 'week 需为 YYYY-Www' });
 
@@ -113,9 +123,11 @@ function withPlan(db, week, items) {
 app.post('/api/items', (req, res) => {
   const b = req.body || {};
   const title = cleanText(b.title, 80);
-  if (!isDate(b.date)) return res.status(400).json({ error: 'date 非法' });
+  if (!isYmd(b.date)) return res.status(400).json({ error: 'date 非法' });
   if (!SLOTS.includes(b.slot)) return res.status(400).json({ error: 'slot 非法' });
   if (!title) return res.status(400).json({ error: '标题不能为空' });
+  let alarm;
+  try { alarm = cleanAlarm(b.alarm, false); } catch (e) { return res.status(400).json({ error: e.message }); }
 
   const db = store.load();
   const key = groupKey(b);
@@ -130,6 +142,7 @@ app.post('/api/items', (req, res) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+  if (alarm) item.alarm = alarm;
   const next = store.envelope(db.items.concat(item), db.plans, db.duties);
   normalizeOrder(next.items);
   store.save(next);
@@ -142,10 +155,12 @@ app.patch('/api/items/:id', (req, res) => {
   if (!item) return res.status(404).json({ error: '不存在' });
 
   const b = req.body || {};
-  if (b.date !== undefined && !isDate(b.date)) return res.status(400).json({ error: 'date 非法' });
+  if (b.date !== undefined && !isYmd(b.date)) return res.status(400).json({ error: 'date 非法' });
   if (b.slot !== undefined && !SLOTS.includes(b.slot)) return res.status(400).json({ error: 'slot 非法' });
   if (b.title !== undefined && !cleanText(b.title, 80)) return res.status(400).json({ error: '标题不能为空' });
   if (b.done !== undefined && typeof b.done !== 'boolean') return res.status(400).json({ error: 'done 需为布尔值' });
+  let alarm;
+  try { alarm = cleanAlarm(b.alarm, false); } catch (e) { return res.status(400).json({ error: e.message }); }
 
   if (b.title !== undefined) item.title = cleanText(b.title, 80);
   if (b.note !== undefined) item.note = cleanText(b.note, 500);
@@ -154,6 +169,8 @@ app.patch('/api/items/:id', (req, res) => {
   // 完成只是一个时间戳：有就是已完成，没有就是未完成（不写 done:false，接口响应保持原样）
   if (b.done === true && !item.doneAt) item.doneAt = new Date().toISOString();
   if (b.done === false) delete item.doneAt;
+  if (alarm === null) delete item.alarm;
+  else if (alarm) item.alarm = alarm;
   item.updatedAt = new Date().toISOString();
 
   const next = store.envelope(db.items, db.plans, db.duties);
@@ -204,7 +221,7 @@ app.post('/api/items/:id/move', (req, res) => {
 // 时段由落点决定，所以这里允许跨段；界面只负责把落点画清楚。
 app.post('/api/items/:id/place', (req, res) => {
   const b = req.body || {};
-  if (!isDate(b.date)) return res.status(400).json({ error: 'date 非法' });
+  if (!isYmd(b.date)) return res.status(400).json({ error: 'date 非法' });
   if (!SLOTS.includes(b.slot)) return res.status(400).json({ error: 'slot 非法' });
   if (!Number.isInteger(b.index) || b.index < 0) return res.status(400).json({ error: 'index 需为非负整数' });
 
@@ -231,12 +248,24 @@ app.get('/api/plan', (req, res) => {
   res.json({ plan: store.load().plans.filter((p) => p.week === week).sort(byOrder) });
 });
 
+// 闹钟调度源：跨周带回所有设了闹钟的安排与规划摘要（前端定时器不随翻周丢数据）。
+// 只读聚合接口，空就回空数组；稀疏字段 alarm 有值才存在
+app.get('/api/alarms', (req, res) => {
+  const db = store.load();
+  res.set('Cache-Control', 'no-cache');
+  const items = db.items.filter((it) => it.alarm).map((it) => alarmFeedEntry('item', it));
+  const plan = db.plans.filter((p) => p.alarm).map((p) => alarmFeedEntry('plan', p));
+  res.json({ items, plan });
+});
+
 // 加一条规划条目
 app.post('/api/plan', (req, res) => {
   const b = req.body || {};
   if (!isWeek(b.week)) return res.status(400).json({ error: 'week 需为 YYYY-Www' });
   const title = cleanText(b.title, 80);
   if (!title) return res.status(400).json({ error: '标题不能为空' });
+  let alarm;
+  try { alarm = cleanAlarm(b.alarm, true); } catch (e) { return res.status(400).json({ error: e.message }); }
 
   const db = store.load();
   const siblings = db.plans.filter((p) => p.week === b.week);
@@ -253,6 +282,7 @@ app.post('/api/plan', (req, res) => {
   if (note) plan.note = note;   // 没有备注就不写这个字段
   // 建的时候就能带完成状态：前端新增后立刻勾选，不该等下一次 PATCH
   if (b.done === true) plan.doneAt = now;
+  if (alarm) plan.alarm = alarm;
 
   const next = store.envelope(db.items, db.plans.concat(plan), db.duties);
   store.save(next);
@@ -269,6 +299,8 @@ app.patch('/api/plan/:id', (req, res) => {
   const b = req.body || {};
   if (b.title !== undefined && !cleanText(b.title, 80)) return res.status(400).json({ error: '标题不能为空' });
   if (b.done !== undefined && typeof b.done !== 'boolean') return res.status(400).json({ error: 'done 需为布尔值' });
+  let alarm;
+  try { alarm = cleanAlarm(b.alarm, true); } catch (e) { return res.status(400).json({ error: e.message }); }
 
   if (b.title !== undefined) plan.title = cleanText(b.title, 80);
   if (b.note !== undefined) {
@@ -280,6 +312,8 @@ app.patch('/api/plan/:id', (req, res) => {
   // 完成只是一个时间戳：有就是已完成，没有就是未完成（同 ADR-0007）
   if (b.done === true && !plan.doneAt) plan.doneAt = new Date().toISOString();
   if (b.done === false) delete plan.doneAt;
+  if (alarm === null) delete plan.alarm;
+  else if (alarm) plan.alarm = alarm;
   plan.updatedAt = new Date().toISOString();
 
   store.save(store.envelope(db.items, db.plans, db.duties));
@@ -309,10 +343,10 @@ app.get('/api/duties', (req, res) => {
   const { day, from, to } = req.query;
   const db = store.load();
   if (day !== undefined) {
-    if (!isDate(day)) return res.status(400).json({ error: 'day 需为 YYYY-MM-DD' });
+    if (!isYmd(day)) return res.status(400).json({ error: 'day 需为 YYYY-MM-DD' });
     return res.json({ duties: db.duties.filter((d) => d.day === day) });
   }
-  if (!isDate(from) || !isDate(to)) return res.status(400).json({ error: 'from/to 需为 YYYY-MM-DD' });
+  if (!isYmd(from) || !isYmd(to)) return res.status(400).json({ error: 'from/to 需为 YYYY-MM-DD' });
   if (from > to) return res.status(400).json({ error: 'from 不能晚于 to' });
   res.json({ duties: db.duties.filter((d) => d.day >= from && d.day <= to) });
 });
@@ -322,7 +356,7 @@ app.patch('/api/duties/:key', (req, res) => {
   const key = req.params.key;
   if (!DUTY_KEYS.includes(key)) return res.status(400).json({ error: 'key 非法' });
   const b = req.body || {};
-  if (!isDate(b.day)) return res.status(400).json({ error: 'day 需为 YYYY-MM-DD' });
+  if (!isYmd(b.day)) return res.status(400).json({ error: 'day 需为 YYYY-MM-DD' });
   if (typeof b.done !== 'boolean') return res.status(400).json({ error: 'done 需为布尔值' });
 
   const db = store.load();

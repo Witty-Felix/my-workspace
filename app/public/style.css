@@ -2026,3 +2026,200 @@ body.dragging .card{cursor:grabbing;pointer-events:none}
 @media (max-width:900px){
   .dd-back{background:rgba(26,26,24,.34)}
 }
+
+/* ============================ 闹钟提醒（.alm-*） ============================
+   电脑 A：卡片/规划行内联拨时带 + 顶部非模态横幅；手机 B：编辑框与就地编辑集中设 +
+   原生 dialog 响铃卡。纸墨变量跟随昼夜，SVG 显式宽高且 ≤32px，命中区 ≥24px。 */
+
+.alm-ico{display:inline-block;vertical-align:middle;flex:none}
+.alm-mini{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-height:26px;padding:3px 9px 4px;border-radius:8px;
+  font-size:12px;line-height:1.3;color:var(--ink);background:var(--field);
+  box-shadow:inset 0 0 0 1.4px var(--ink-3);white-space:nowrap;cursor:pointer;position:relative;
+}
+.alm-mini.on,.alm-btn-primary{background:var(--sun);color:#1A1A18;font-weight:700;box-shadow:inset 0 0 0 1.5px #1A1A18}
+.alm-link{
+  min-height:24px;padding:3px 4px;font-size:11.5px;color:var(--ink-2);
+  text-decoration:underline;text-underline-offset:3px;background:transparent;
+}
+
+/* ---- 电脑 A：卡片底部入口与内联拨时带 ---- */
+.alm-btn{
+  position:relative;display:inline-flex;align-items:center;gap:5px;
+  margin-top:6px;min-height:26px;padding:3px 9px 4px;border-radius:9px 11px 9px 11px;
+  font-size:11.5px;line-height:1.3;color:var(--ink-2);background:transparent;
+  border:1.5px dashed var(--ink-3);max-width:100%;white-space:nowrap;
+}
+.alm-btn::after{content:"";position:absolute;inset:-3px}
+.alm-btn.has{
+  background:rgba(245,197,24,.9);color:#1A1A18;border:1.6px solid #1A1A18;
+  font-family:var(--font-num);font-weight:700;box-shadow:1.5px 2px 0 var(--shadow-soft);
+}
+.alm-btn.open{box-shadow:0 0 0 2px var(--line)}
+.card.done .alm-btn{opacity:.55}
+.alm-btn .alm-t{font-family:var(--font-num);font-weight:800}
+
+.alm-mark{
+  align-self:flex-start;margin:5px 0 0;display:inline-flex;align-items:center;gap:4px;
+  font-family:var(--font-num);font-size:11.5px;font-weight:700;color:var(--ink-2);
+}
+
+.alm-inline{
+  margin:6px 0 2px;padding:7px 6px;border-radius:10px;width:100%;
+  background:var(--note);box-shadow:0 0 0 1.6px var(--line),2px 2px 0 var(--shadow-soft);
+  display:flex;flex-direction:column;gap:6px;cursor:default;
+}
+.card > .alm-inline{background:var(--field)}
+.alm-in-head{font-size:10.5px;color:var(--ink-2);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.alm-stepper{display:flex;align-items:center;justify-content:center;gap:6px}
+.alm-step{
+  width:26px;height:28px;border-radius:7px;display:grid;place-items:center;
+  font-size:15px;font-weight:700;background:var(--field);color:var(--ink);
+  box-shadow:inset 0 0 0 1.4px var(--ink-2);padding:0;flex:none;
+}
+.alm-val{
+  font-family:var(--font-num);font-size:18px;font-weight:800;color:var(--ink);
+  min-width:44px;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.alm-qp{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.alm-qp .alm-mini{font-size:11px;font-family:var(--font-num);padding:3px 4px}
+.alm-in-foot{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
+.alm-time-in{
+  font-family:var(--font-num);font-size:12px;padding:3px 5px;border-radius:7px;border:0;
+  background:var(--field);color:var(--ink);box-shadow:inset 0 0 0 1.3px var(--ink-3);width:100px;max-width:100%;
+}
+
+/* ---- 规划行（桌面浮窗与手机整页） ---- */
+.pw-alm-btn{
+  flex:none;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;
+  color:var(--ink-3);margin-top:-1px;position:relative;
+}
+.pw-alm-btn::after{content:"";position:absolute;inset:-2px}
+.pw-alm-btn.has{color:var(--ink);background:rgba(245,197,24,.45)}
+.pw-alm-btn.open{background:var(--sun);color:#1A1A18}
+.alm-days{display:flex;gap:3px;flex-wrap:wrap;justify-content:center}
+.alm-day{
+  width:26px;height:26px;border-radius:50%;display:grid;place-items:center;position:relative;
+  font-size:11px;color:var(--ink-2);background:var(--field);box-shadow:inset 0 0 0 1.2px var(--ink-3);
+}
+.alm-day.on{background:var(--sun);color:#1A1A18;font-weight:700;box-shadow:inset 0 0 0 1.5px #1A1A18}
+.alm-day.today::after{content:"";position:absolute;inset:-2px;border-radius:50%;border:1px dashed var(--ink-2);pointer-events:none}
+.pw-al-tag{
+  display:inline-flex;align-items:center;gap:4px;margin-top:3px;
+  font-family:var(--font-num);font-size:11px;font-weight:700;color:var(--ink-2);
+}
+.alm-m-tag{
+  margin:4px 0 0;display:flex;align-items:center;gap:4px;
+  font-family:var(--font-num);font-size:11.5px;font-weight:700;color:var(--ink-2);
+}
+.pw-row.done .pw-al-tag,.mrow.done .alm-m-tag{opacity:.55}
+
+/* ---- 手机 B：开关与编辑框/就地编辑闹钟块 ---- */
+.alm-switch{
+  width:44px;height:26px;border-radius:999px;position:relative;flex:none;padding:0;
+  background:var(--ink-3);box-shadow:inset 0 0 0 1.5px var(--line);
+}
+.alm-switch::after{content:"";position:absolute;inset:-4px}
+.alm-switch i{
+  position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;
+  background:var(--note);box-shadow:0 0 0 1.5px var(--line);transition:transform .16s ease;
+}
+.alm-switch.on{background:var(--sun)}
+.alm-switch.on i{transform:translateX(18px)}
+
+.ed-alarm-box{
+  padding:11px 12px;border-radius:13px;background:var(--field);
+  box-shadow:inset 0 0 0 1.5px var(--ink-3);display:flex;flex-direction:column;gap:9px;
+}
+.ed-al-top{display:flex;align-items:center;gap:7px;font-size:13.5px}
+.ed-al-top .sp{margin-left:auto}
+.ed-al-state{font-size:11px;color:var(--ink-2)}
+.ed-al-body{display:flex;flex-direction:column;gap:8px}
+.ed-al-body[hidden]{display:none}
+.ed-al-time{font-family:var(--font-num);font-size:22px;font-weight:700;text-align:center;padding:6px 10px}
+.ed-al-presets{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.ed-al-presets button{
+  min-height:32px;border-radius:9px;font-family:var(--font-num);font-size:12.5px;color:var(--ink);
+  background:var(--note);box-shadow:inset 0 0 0 1.4px var(--ink-3);
+}
+.ed-al-presets button.on{background:var(--sun);color:#1A1A18;font-weight:700;box-shadow:0 0 0 1.6px #1A1A18}
+
+.m-al-box{
+  margin-top:3px;padding:7px 8px;border-radius:9px;background:var(--field);
+  box-shadow:inset 0 0 0 1.2px var(--ink-3);display:flex;flex-direction:column;gap:6px;
+}
+.m-al-top{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:600}
+.m-al-top span{display:inline-flex;align-items:center;gap:5px}
+.m-al-body{display:flex;flex-direction:column;gap:7px}
+.m-al-body[hidden]{display:none}
+.m-al-time{
+  font-family:var(--font-num);font-size:16px;padding:5px 8px;border-radius:8px;
+  background:var(--note);color:var(--ink);box-shadow:inset 0 0 0 1.4px var(--line);width:100%;
+}
+
+/* ---- 电脑 A 到点：顶部黄色纸条横幅（非模态，不打断输入） ---- */
+.alm-bhost{
+  position:fixed;top:62px;left:50%;transform:translateX(-50%);z-index:50;
+  width:min(610px,calc(100vw - 28px));display:flex;flex-direction:column;gap:8px;pointer-events:none;
+}
+.alm-banner{
+  pointer-events:auto;display:flex;align-items:center;gap:12px;padding:11px 14px;
+  background:var(--note);border-radius:13px 15px 12px 14px;border-left:8px solid var(--sun);
+  box-shadow:0 0 0 2.2px var(--line),5px 6px 0 var(--shadow);
+}
+.alm-b-ico{width:36px;height:36px;border-radius:50%;background:var(--sun);color:#1A1A18;display:grid;place-items:center;flex:none}
+.alm-b-main{flex:1;min-width:0}
+.alm-b-top{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+.alm-b-time{font-family:var(--font-num);font-size:20px;font-weight:800;line-height:1.1;color:var(--ink)}
+.alm-b-title{font-size:14.5px;font-weight:700;color:var(--ink);word-break:break-word}
+.alm-b-sub{font-size:12px;color:var(--ink-2);margin-top:2px}
+.alm-b-btns{display:flex;gap:7px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+
+/* ---- 手机 B 到点：原生 dialog 响铃卡（纸面皮肤复用 .editor） ---- */
+.ring-body{padding:20px 18px 16px;display:flex;flex-direction:column;gap:6px;text-align:center}
+.ring-badge{
+  width:60px;height:60px;margin:0 auto 4px;border-radius:50%;background:var(--sun);color:#1A1A18;
+  display:grid;place-items:center;box-shadow:0 0 0 2.5px #1A1A18,3px 4px 0 var(--shadow-soft);
+}
+.ring-kicker{margin:0;font-family:var(--font-display);font-size:16px;color:var(--ink-2)}
+.ring-time{margin:0;font-family:var(--font-num);font-size:40px;font-weight:800;line-height:1.15;color:var(--ink)}
+.ring-title{margin:4px 0 0;font-family:var(--font-display);font-size:21px;line-height:1.4;color:var(--ink);word-break:break-word}
+.ring-sub{margin:0;font-size:13px;color:var(--ink-2)}
+.ring-more{font-size:12px;color:var(--danger);margin:2px 0 0;font-weight:600}
+.ring-actions{display:flex;gap:9px;margin-top:12px}
+.ring-actions .btn{flex:1}
+.ring-done-btn{
+  display:block;width:100%;margin-top:10px;min-height:32px;border-radius:9px;
+  font-size:13px;color:var(--ink-2);background:transparent;
+}
+.ring-actions .btn,.ring-done-btn,.alm-step,.alm-mini{transition:transform 110ms ease,background-color 130ms ease}
+.ring-actions .btn:active,.ring-done-btn:active,.alm-step:active,.alm-mini:active{transform:translateY(1px)}
+
+.alm-ring-ico{transform-origin:50% 12%;animation:alm-swing 1.1s ease-in-out infinite}
+@keyframes alm-swing{
+  0%,100%{transform:rotate(0)}
+  20%{transform:rotate(16deg)}40%{transform:rotate(-14deg)}60%{transform:rotate(9deg)}80%{transform:rotate(-5deg)}
+}
+.card.alm-flash,.pw-row.alm-flash,.mrow.alm-flash{animation:alm-flash-ring 1.6s ease-out}
+@keyframes alm-flash-ring{
+  0%,55%{box-shadow:0 0 0 3px #F5C518,0 0 0 7px rgba(245,197,24,.32);background-color:rgba(245,197,24,.22)}
+  100%{box-shadow:none}
+}
+.card.alm-flash{animation-name:alm-flash-card}
+@keyframes alm-flash-card{
+  0%,55%{box-shadow:0 0 0 4px #F5C518,0 0 0 8px rgba(245,197,24,.35),2px 3px 0 var(--shadow-soft)}
+  100%{box-shadow:0 0 0 2px var(--line),2px 3px 0 var(--shadow-soft)}
+}
+
+@media (hover:hover){
+  .alm-btn:hover{border-color:var(--ink-2);color:var(--ink)}
+  .alm-btn.has:hover{border-color:#1A1A18}
+  .alm-mini:hover{box-shadow:inset 0 0 0 1.6px var(--ink)}
+  .alm-step:hover{background:var(--sun)}
+  .alm-day:not(.on):hover{box-shadow:inset 0 0 0 1.5px var(--ink-2)}
+  .pw-alm-btn:hover{color:var(--ink);background:rgba(245,197,24,.3)}
+  .ed-al-presets button:hover{box-shadow:inset 0 0 0 1.6px var(--ink)}
+  .ed-al-presets button.on:hover{box-shadow:0 0 0 1.8px #1A1A18}
+  .ring-done-btn:hover{background:rgba(245,197,24,.22);color:var(--ink)}
+}

@@ -10,9 +10,9 @@ const DOW = ['周一', '周二', '周三', '周四', '周五', '周六', '周日
 const $ = (id) => document.getElementById(id);
 const pad2 = (n) => String(n).padStart(2, '0');
 
-const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const ymd = D.ymdOf;
 const monthDay = (d) => `${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}`;
-const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const parseYmd = D.parseYmd;
 const addDays = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; };
 function startOfWeek(d) {
   const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -338,8 +338,12 @@ function makeCard(item, siblingsOf, idxForTilt = 0) {
     card.appendChild(note);
   }
 
-  const open = () => {
-    // 拖拽松手后的那一次 click 不该顺带打开编辑框
+  // 「闹钟」：桌面挂内联拨时按钮，手机未设不加节点、已设只加一行小时刻签
+  WBAlarm.decorateCard(card, item, isNarrow());
+
+  const open = (e) => {
+    // 拖拽松手后的那一次 click 不该顺带打开编辑框；点闹钟控件也不开编辑框
+    if (e && e.target && e.target.closest && e.target.closest('.alm-btn, .alm-inline')) return;
     if (Date.now() - lastDropAt < 260) return;
     openEditor(item.date, item);
   };
@@ -635,7 +639,7 @@ function phonePlanRow(p) {
     flushMobileEdit();
     mEditId = p.id;
     fillPhonePlanRow(wrap, content, p);
-  }, '.mchk,.mdel,input');
+  }, 'button, input');
 
   fillPhonePlanRow(wrap, content, p);
   return wrap;
@@ -658,6 +662,7 @@ function fillPhonePlanRow(wrap, content, p) {
     n.textContent = p.note;
     content.appendChild(n);
   }
+  WBAlarm.paintPhonePlanTag(content, p);
 }
 
 /* 手机上的就地编辑：字段与桌面同一个 plan 对象，保存走同一条队列。
@@ -684,6 +689,10 @@ function phonePlanEditor(p, wrap, content) {
 
   box.append(t, n);
 
+  // 手机端「闹钟」就地编辑块：开关 + 时刻 + 周几，提交随标题备注同一条队列走
+  const alEdit = WBAlarm.buildPlanEditor(p);
+  box.appendChild(alEdit.el);
+
   let closed = false;
   const leave = (save) => {
     if (closed) return;
@@ -693,6 +702,7 @@ function phonePlanEditor(p, wrap, content) {
 
     const title = save ? t.value.trim().slice(0, 80) : p.title;
     const note = save ? n.value.trim().slice(0, 200) : (p.note || '');
+    const nextAlarm = alEdit.read();
 
     /* 放弃（Esc）：新增的空条目整条消失，已有条目保持原样。
        与桌面同一套规则 —— 桌面那边也是「空就删、非空就还原」。 */
@@ -728,26 +738,44 @@ function phonePlanEditor(p, wrap, content) {
       // 只有备注没有标题：服务端要求标题必填，别让它变成一次失败的写入
       mEditId = null;
       p.note = note;
+      if (nextAlarm) p.alarm = nextAlarm; else delete p.alarm;
       fillPhonePlanRow(wrap, content, p);
       const hint = wrap.querySelector('.mrt');
       if (hint) { hint.textContent = '先写个标题'; hint.classList.add('need-title'); }
       return;
     }
 
-    const changed = title !== p.title || note !== (p.note || '');
+    const changed = title !== p.title || note !== (p.note || '') || !WBAlarm.sameAlarm(nextAlarm, p.alarm || null);
     p.title = title;
     if (note) p.note = note; else delete p.note;
+    if (nextAlarm) p.alarm = nextAlarm; else delete p.alarm;
     mEditId = null;
     fillPhonePlanRow(wrap, content, p);
-    if (changed) savePlanRow(p, true);
+    if (changed) savePlanRow(p, true, { alarm: p.alarm || null });
   };
 
   mCommit = () => leave(true);
 
-  // 焦点在编辑区内部移动（标题 ↔ 备注）不算离开
+  // 焦点在编辑区内部移动（标题 ↔ 备注 ↔ 闹钟控件）不算离开。
+  // 闹钟按钮在 pointerdown 阻止了抢焦点；原生 time 选择器弹窗可能导致 relatedTarget 为空，延时复核一次
   box.addEventListener('focusout', (e) => {
     if (box.contains(e.relatedTarget)) return;
+    if (WBAlarm.recentAlarmControlDown() || (e.target && e.target.type === 'time')) {
+      setTimeout(() => {
+        if (!box.isConnected || box.contains(document.activeElement)) return;
+        leave(true);
+      }, 180);
+      return;
+    }
     leave(true);
+  });
+
+  alEdit.el.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      leave(e.key === 'Enter');
+    }
   });
 
   for (const el of [t, n]) {
@@ -985,15 +1013,17 @@ function planRowEl(p) {
     delPlanRow(p);
   });
   wrap.appendChild(del);
+  WBAlarm.decoratePlanRow(wrap, p);
 
   /* 点行进入编辑：用 onTap 过位移阈值，
-     否则在触屏上一擦过就开编辑（桌面拖拽不受影响：位移超过阈值即判滑动） */
+     否则在触屏上一擦过就开编辑（桌面拖拽不受影响：位移超过阈值即判滑动）。
+     按钮与闹钟内联面板排除在外 */
   onTap(wrap, () => {
     if (planUi.editId === p.id) return;
     flushPlanEdit();
     planUi.editId = p.id;
     fillPlanRow(wrap, content, p);
-  }, '.pw-chk,.pw-del,input');
+  }, '.pw-chk,.pw-del,input,button,.alm-inline');
 
   fillPlanRow(wrap, content, p);
   return wrap;
@@ -1003,6 +1033,7 @@ function fillPlanRow(wrap, content, p) {
   content.textContent = '';
   if (planUi.editId === p.id) {
     content.appendChild(planEditorEl(p, wrap, content));
+    WBAlarm.paintPlanRow(wrap, content, p);
     return;
   }
 
@@ -1020,6 +1051,7 @@ function fillPlanRow(wrap, content, p) {
     rc.appendChild(nt);
   }
   content.appendChild(rc);
+  WBAlarm.paintPlanRow(wrap, content, p);
 }
 
 /* 就地编辑：标题 + 备注同住一块编辑区。
@@ -1190,24 +1222,25 @@ function setPlanDone(p, done) {
   });
 }
 
-function savePlanRow(p, flash) {
+function savePlanRow(p, flash, extraBody) {
   // 没有标题就不发请求：服务端会 400，界面会白刷一次
   if (!p.title) return;
 
-  const body = { title: p.title, note: p.note || '' };
+  const body = Object.assign({ title: p.title, note: p.note || '' }, extraBody || {});
+  WBAlarm.notifyLocalChange('plan', p);
 
   enqueueWrite(async () => {
     if (p.id.startsWith('tmp-')) {
       // 新建：先 POST 拿到真 id，再把占位对象换成服务端返回的那一条。
-      // 建的时候若已经勾过，把完成状态一并带上，否则刷新后勾就丢了
+      // 建的时候若已经勾过/设过闹钟，把完成状态与闹钟一并带上，否则刷新后丢
       const r = await api('/api/plan', {
         method: 'POST',
-        body: JSON.stringify({
+        body: JSON.stringify(Object.assign({
           week: isoWeek(weekStart),
           title: p.title,
           note: p.note || '',
           done: !!p.doneAt,
-        }),
+        }, p.alarm ? { alarm: p.alarm } : {})),
       });
       const i = plan.indexOf(p);
       if (i >= 0) plan[i] = r.plan;
@@ -1216,6 +1249,7 @@ function savePlanRow(p, flash) {
       if (planUi.editId === p.id) planUi.editId = null;
       if (mEditId === p.id) mEditId = null;
       refreshPlanViews();
+      WBAlarm.refreshFeedNow();
       return;
     }
     await api(`/api/plan/${p.id}`, { method: 'PATCH', body: JSON.stringify(body) });
@@ -1245,6 +1279,7 @@ function refreshPlanViews() {
 function delPlanRow(p, quiet) {
   const i = plan.indexOf(p);
   if (i >= 0) plan.splice(i, 1);
+  WBAlarm.forgetDeleted('plan', p.id);
   if (planUi.editId === p.id) planUi.editId = null;
   if (mEditId === p.id) mEditId = null;
   if (!quiet) refreshPlanViews();
@@ -1397,8 +1432,10 @@ function openEditor(date, item) {
   $('err').hidden = true;
   // <dialog> 的 showModal 会进原生 top layer，任何 z-index 都压不过它。
   // 所以「置顶」遇到编辑安排时只能让位：先收掉规划窗，关掉弹框再恢复
+  WBAlarm.closeInline();
   suspendPlanWin();
   $('editor').showModal();
+  if (isNarrow()) WBAlarm.mountEditorBox(item);   // 编辑框闹钟分区属于手机 B，桌面 A 走卡片内联
   fitEditor();
   setTimeout(() => { $('fTitle').focus(); fitEditor(); }, 40);
 }
@@ -1452,6 +1489,7 @@ function enqueueWrite(task) {
     } catch (err) {
       toast(err.message);
       await refresh();
+      WBAlarm.refreshFeedNow();   // 闹钟调度源也以服务端为准回滚乐观值
     }
   });
 }
@@ -1461,6 +1499,7 @@ function setDone(item, done) {
   if (done) item.doneAt = new Date().toISOString();
   else delete item.doneAt;
   render();
+  WBAlarm.notifyLocalChange('item', item);   // 划掉立即不再响，取消完成立即恢复
 
   enqueueWrite(async () => {
     await api(`/api/items/${item.id}`, { method: 'PATCH', body: JSON.stringify({ done }) });
@@ -1490,16 +1529,17 @@ $('form').addEventListener('submit', async (e) => {
     if (editState.item) {
       await api(`/api/items/${editState.item.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ title, note, slot }),
+        body: JSON.stringify({ title, note, slot, alarm: WBAlarm.readEditorDraft() }),
       });
     } else {
       await api('/api/items', {
         method: 'POST',
-        body: JSON.stringify({ date: editState.date, slot, title, note }),
+        body: JSON.stringify({ date: editState.date, slot, title, note, alarm: WBAlarm.readEditorDraft() }),
       });
     }
     closeEditor();
     await refresh();
+    WBAlarm.refreshFeedNow();
   } catch (err) {
     $('err').textContent = err.message;
     $('err').hidden = false;
@@ -1514,8 +1554,10 @@ $('cancelBtn').addEventListener('click', closeEditor);
 $('delBtn').addEventListener('click', async () => {
   if (!editState || !editState.item) return;
   if (!confirm('删除这条安排？')) return;
+  const delId = editState.item.id;
   try {
     await api(`/api/items/${editState.item.id}`, { method: 'DELETE' });
+    WBAlarm.forgetDeleted('item', delId);
     closeEditor();
     await refresh();
   } catch (err) {
@@ -1620,7 +1662,7 @@ document.addEventListener('pointerdown', (e) => {
   if (drag) return;   // 一次只认一根手指，第二根不打断已经在拖的那张
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   const card = e.target.closest('.card');
-  if (!card || e.target.closest('.acts, .tick')) return;
+  if (!card || e.target.closest('.acts, .tick, .alm-btn, .alm-inline')) return;
   const item = itemOf.get(card);
   if (!item) return;
 
@@ -1675,6 +1717,7 @@ document.addEventListener('pointerup', (e) => {
   if (t) {
     const index = t.zone ? indexIn(t.date, t.slot, e.clientY) : t.index;
     D.placeItem(items, drag.item.id, t.date, t.slot, index);
+    WBAlarm.notifyLocalChange('item', drag.item);   // 落位改日期：闹钟跟着新日期走
     sendPlace(drag.item.id, t.date, t.slot, index);
   } else if (edgeAt(e.clientX)) {
     toast('边缘只翻页，不落位');
@@ -1699,6 +1742,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 function startDrag() {
+  WBAlarm.closeInline();
   const rect = drag.card.getBoundingClientRect();
   drag.active = true;
   drag.offsetX = drag.x0 - rect.left;
@@ -1709,7 +1753,7 @@ function startDrag() {
   try { document.body.setPointerCapture(drag.pointerId); } catch (_) {}
 
   const g = drag.card.cloneNode(true);
-  for (const n of g.querySelectorAll('.acts, .tick')) n.remove();
+  for (const n of g.querySelectorAll('.acts, .tick, .alm-inline')) n.remove();
   g.className = drag.card.className + ' drag-ghost';
   g.style.left = rect.left + 'px';
   g.style.top = rect.top + 'px';
@@ -2275,7 +2319,81 @@ $('mDailyBtn').addEventListener('click', () => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !dailyUi.open) return;
   if ($('editor').open) return;
+  const rd = $('ringDialog');
+  if (rd && rd.open) return;
   closeDaily();
+});
+
+/* ---------------- 闹钟模块桥接 ---------------- */
+// 划掉完成后把该卡滚进视野并闪一圈黄光，让用户当场看见「划线 + 勾」
+function flashAlarmTarget(kind, id) {
+  setTimeout(() => {
+    let el = null;
+    if (kind === 'item') {
+      const cards = Array.from(document.querySelectorAll('.card'));
+      el = cards.find((c) => { const it = itemOf.get(c); return it && it.id === id; }) || null;
+    } else {
+      el = document.querySelector(`${isNarrow() ? '.mrow' : '.pw-row'}[data-id="${id}"]`) || null;
+    }
+    if (!el) return;
+    el.classList.remove('alm-flash');
+    void el.offsetWidth;
+    el.classList.add('alm-flash');
+    el.scrollIntoView({ block: isNarrow() ? 'center' : 'nearest', behavior: 'smooth' });
+  }, 80);
+}
+
+WBAlarm.init({
+  api,
+  toast,
+  isNarrow,
+  enqueueWrite,
+  getWeekStart: () => weekStart,
+  clearPrefetch: () => { weekAhead.clear(); aheadPlan.clear(); },
+  flushPlanEdit,
+  savePlanRow,
+  fitEditorSoon: () => { fitEditor(); setTimeout(fitEditor, 40); },
+  completeFromRing: async (r) => {
+    const kind = r.kind;
+    const id = r.id;
+    // 切周/切日期前先把两端未提交的编辑按失焦规则落地，否则切换后旧编辑态残留
+    flushPlanEdit();
+    flushMobileEdit();
+    WBAlarm.closeInline();
+    const localRec = (kind === 'item' ? items : plan).find((x) => x.id === id);
+    // 安排的日期在记录 date 上，规划的触发日期在 alarm.date 上，两者别混取
+    const dateStr = kind === 'item'
+      ? ((localRec && localRec.date) || r.date || '')
+      : ((localRec && localRec.alarm && localRec.alarm.date) || r.alarmDate || '');
+    if (!dateStr) { toast('这条已经不在了'); WBAlarm.refreshFeedNow(); return; }
+
+    let ws = startOfWeek(parseYmd(dateStr));
+    const targetWeek = kind === 'plan' ? ((localRec && localRec.week) || r.week) : null;
+    if (targetWeek) {
+      // 确保 weekStart 与规划所属的 ISO 周一致（跨周边界稳妥兜底）
+      for (let i = 0; i < 3 && isoWeek(ws) !== targetWeek; i++) ws = addDays(ws, 7);
+      for (let i = 0; i < 3 && isoWeek(ws) !== targetWeek; i++) ws = addDays(ws, -7);
+    }
+    weekStart = ws;
+    phoneDate = dateStr;
+    if (isNarrow()) phonePage = kind === 'item' ? 'week' : 'plan';
+    else if (kind === 'plan') { planUi.open = true; planUi.min = false; }
+
+    await refresh();   // 先把视图切到该记录所在的周，拿到当前最新模型对象
+    if (kind === 'item') {
+      const it = items.find((x) => x.id === id);
+      if (!it) { toast('这条安排已删除'); return; }
+      setDone(it, true);   // 现有完成动作：本地先改 + render + enqueueWrite
+      toast('已划掉完成');
+      flashAlarmTarget('item', id);
+    } else {
+      const p = plan.find((x) => x.id === id);
+      if (!p) { toast('这条规划已删除'); return; }
+      setPlanDone(p, true);   // 内外绘制与计数刷新都在现有完成动作里
+      toast('已划掉完成');
+      flashAlarmTarget('plan', id);
+    }
+  },
 });
 
 renderSlotPicker();
