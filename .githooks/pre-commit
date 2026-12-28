@@ -20,4 +20,11 @@ if [ -f mobile/scripts/test-bridge.mjs ]; then
   node mobile/scripts/test-bridge.mjs > /dev/null || { echo "[pre-commit] Android 壳回归测试未通过"; node mobile/scripts/test-bridge.mjs; exit 1; }
 fi
 
+# 原生 Java 改动必须真编译并跑原生行为测试：JS 桥测试与静态 check 抓不到 javac 签名、资源或原生逻辑回归
+staged_native="$(git diff --cached --name-only -- mobile/android/app/src/ mobile/scripts/test-native.mjs mobile/scripts/lib/ 2>/dev/null || true)"
+if [ -n "$staged_native" ] && [ -f mobile/scripts/test-native.mjs ]; then
+  echo "[pre-commit] Android 原生 JVM 行为测试（本次提交涉及原生源码）"
+  node mobile/scripts/test-native.mjs || { echo "[pre-commit] 原生 JVM 测试未通过，禁止提交"; exit 1; }
+fi
+
 echo "[pre-commit] 通过"

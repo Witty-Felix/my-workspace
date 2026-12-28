@@ -1,11 +1,13 @@
 /*
- * App 内「系统本地闹钟」模块（只在 Android 壳内加载，网页版不加载）。
- * 分工原则：
- * - 桥只把「未来时刻」的提醒排进系统闹钟（id 固定、按 getPending() 增量 diff、并发序号锁），
- *   绝不反复重排已过期/已响过的提醒；
- * - 过期 15 分钟内的补响由网页 alarm.js 自带引擎负责（它有 fired 集合去重，只响一次）；
- * - App 前台可见时撤掉刚弹出的系统通知、立即刷新网页闹钟 feed 让网页响铃卡接棒发声；
- *   点系统通知进 App 时通过既有 BroadcastChannel('wb-alarm') 广播 fired，防止网页补响重播。
+ * App 内「原生闹钟引擎」桥接模块（只在 Android 壳内加载，网页版不加载）。
+ * 架构（ADR-0013）：
+ * - 排程：调用 Capacitor 插件 WBAlarm.setAlarms，原生 Java 直接用 AlarmManager.setAlarmClock 排程并
+ *   同步 commit 到 SharedPreferences；App 进程被杀/划后台后由系统拉起 AlarmReceiver → AlarmRingService，
+ *   不依赖 WebView 存活、不依赖到点时联网。
+ * - 声音：统一由原生 AlarmRingService 的 MediaPlayer（USAGE_ALARM + setLooping(true)）持续循环响铃，
+ *   直到「知道了 / 10 分钟后再响 / ✓ 顺手划掉完成」（持续响到用户处理，不设自动停上限）；通知渠道 wb-alarm-v3 无声（只带短震动保证非静默以触发 FSI）。
+ * - 弹窗：App 前台可见 → 网页响铃卡（syncRingQueue 与原生队列镜像同步）；后台/退出/锁屏/息屏 →
+ *   原生 AlarmActivity 全屏窗（fullScreenIntent + showWhenLocked + turnScreenOn）。
  */
 (function () {
   'use strict';
@@ -13,32 +15,15 @@
   if (window.WBNativeAlarm) return;
 
   var API_BASE = 'https://my-workspace.324614917.xyz';
-  // Android 渠道一旦创建就锁死声音与重要性，改参数必须换渠道 id
-  var CHANNEL_ID = 'wb-alarm-v2';
-  var LEGACY_CHANNEL_ID = 'wb-alarm';
-  var RINGTONE = 'wb_ringtone';
   var MAX_AHEAD_MS = 14 * 86400000;
   var MAX_NOTIFS = 40;
-  var BIZ_ID_LIMIT = 1900000000; // 业务通知 hash id 落在 (0, BIZ_ID_LIMIT) 内
-  var TEST_NOTIF_ID = 1999999001; // 试听测试通知 id 在业务区间之外，增量 diff 不会误清它
 
-  function plugin() {
+  function nativePlugin() {
+    return window.WBPlugin ? window.WBPlugin('WBAlarm') : null;
+  }
+
+  function legacyPlugin() {
     return window.WBPlugin ? window.WBPlugin('LocalNotifications') : null;
-  }
-
-  function hashId(str) {
-    var h = 2166136261;
-    for (var i = 0; i < str.length; i++) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return (h >>> 0) % BIZ_ID_LIMIT + 1;
-  }
-
-  function toMs(v) {
-    if (v == null) return NaN;
-    if (v instanceof Date) return v.getTime();
-    return new Date(v).getTime();
   }
 
   function dateStrOf(kind, rec) {
@@ -49,9 +34,38 @@
     return (kind === 'item' ? 'i:' : 'p:') + rec.id + '@' + ms;
   }
 
-  // 只排未来时刻；过期补响交给网页 alarm.js 的 fired 去重引擎，杜绝轮询循环重响
+  /**
+   * 闹钟载荷唯一 DTO 构造处（JS 排程、JS 网页捕获补响、原生 Java 存储与 Activity 回显共用同一字段集）：
+   * { ikey, bid, kind, recId, title, note, timeText, dateStr, week, sub, triggerAt, snooze }
+   */
+  function buildRingPayload(kind, rec, triggerAtMs, overrides) {
+    var domain = window.WBDomain || {};
+    var ds = dateStrOf(kind, rec) || '';
+    var base = {
+      ikey: ikeyOf(kind, rec, triggerAtMs),
+      bid: (kind === 'item' ? 'i:' : 'p:') + rec.id,
+      kind: kind,
+      recId: String(rec.id),
+      title: String(rec.title || '工作台提醒').slice(0, 40),
+      note: String(rec.note || '').slice(0, 200),
+      timeText: rec.alarm && rec.alarm.time ? rec.alarm.time : '',
+      dateStr: ds,
+      week: rec.week || '',
+      sub: kind === 'plan' ? '本周规划' : (((domain.SLOT_LABELS && domain.SLOT_LABELS[rec.slot]) || '') + '的安排'),
+      triggerAt: triggerAtMs,
+      snooze: false
+    };
+    if (overrides) {
+      Object.keys(overrides).forEach(function (k) {
+        if (overrides[k] !== undefined) base[k] = overrides[k];
+      });
+    }
+    return base;
+  }
+
+  // 纯函数：从跨周 feed 计算未来 14 天原生排程载荷（原生 Java 按 triggerAt / ikey 排程与持久化）
   function computeSchedulePlan(input, nowMs) {
-    var domain = window.WBDomain;
+    var domain = window.WBDomain || {};
     var items = (input && input.items) || [];
     var plan = (input && input.plan) || [];
     nowMs = typeof nowMs === 'number' ? nowMs : Date.now();
@@ -59,7 +73,7 @@
 
     function visit(kind, rec) {
       if (!rec || !rec.alarm || !rec.alarm.time || rec.doneAt) return;
-      var ms = domain.alarmDueMs(kind, rec);
+      var ms = domain.alarmDueMs ? domain.alarmDueMs(kind, rec) : NaN;
       if (isNaN(ms) || ms <= nowMs || ms > nowMs + MAX_AHEAD_MS) return;
       upcoming.push({ rec: rec, kind: kind, ms: ms });
     }
@@ -70,17 +84,7 @@
 
     var totalValid = upcoming.length;
     var picked = upcoming.slice(0, MAX_NOTIFS).map(function (u) {
-      var ds = dateStrOf(u.kind, u.rec);
-      return {
-        id: hashId(u.kind + ':' + u.rec.id + ':' + ds + ':' + u.rec.alarm.time),
-        title: String(u.rec.title || '工作台提醒').slice(0, 40),
-        body: (u.kind === 'plan' ? '规划 · ' : '') + ds.slice(5).replace('-', '/') + ' ' + u.rec.alarm.time,
-        schedule: { at: new Date(u.ms), allowWhileIdle: true },
-        channelId: CHANNEL_ID,
-        sound: RINGTONE,
-        autoCancel: true,
-        extra: { kind: u.kind, recId: u.rec.id, ikey: ikeyOf(u.kind, u.rec, u.ms) }
-      };
+      return buildRingPayload(u.kind, u.rec, u.ms);
     });
 
     var next = totalValid ? upcoming[0] : null;
@@ -91,49 +95,14 @@
     };
   }
 
-  // 增量 diff：未变化的 pending 一律不动（不 cancel 正在逼近/正在响的通知）；
-  // 只取消「已不在目标里且属于业务区间」的 pending，以及同 id 需要更新的旧项。
-  function planPendingDiff(desired, pending) {
-    pending = Array.isArray(pending) ? pending : [];
-    var pendingMap = {};
-    pending.forEach(function (p) {
-      if (p && p.id !== undefined && p.id !== null) pendingMap[String(p.id)] = p;
-    });
-
-    var desiredIds = {};
-    var cancelSet = {};
-    var scheduleList = [];
-
-    desired.forEach(function (n) {
-      desiredIds[String(n.id)] = true;
-      var cur = pendingMap[String(n.id)];
-      if (!cur) { scheduleList.push(n); return; }
-      var curAt = toMs(cur.schedule && cur.schedule.at);
-      var same = curAt === n.schedule.at.getTime()
-        && String(cur.title || '') === n.title
-        && String(cur.body || '') === n.body;
-      if (same) return; // 未变化：保留原样
-      cancelSet[n.id] = true;
-      scheduleList.push(n);
-    });
-
-    pending.forEach(function (p) {
-      if (!p || p.id === undefined || p.id === null) return;
-      var id = Number(p.id);
-      if (Number.isInteger(id) && id > 0 && id < BIZ_ID_LIMIT && !desiredIds[String(id)]) {
-        cancelSet[id] = true;
-      }
-    });
-
-    return {
-      cancelIds: Object.keys(cancelSet).map(Number),
-      scheduleList: scheduleList
-    };
-  }
-
   /* ---------------- 状态与状态条 ---------------- */
 
-  var lastStatus = { permission: 'unknown', exact: 'unknown', scheduled: 0, nextInfo: null, error: null };
+  var lastStatus = {
+    permission: 'unknown', exact: 'unknown', fullScreen: 'unknown',
+    scheduled: 0, nextInfo: null, error: null, nativeOk: false
+  };
+  var lastFeed = null;
+  var feedReady = false; // 已从服务端拉到过一次 feed 或发生过本地编辑：区分「未加载的空壳」与「用户确实删光提醒」
   var barEl = null;
   var barDismissed = false;
   var transientMsg = '';
@@ -153,38 +122,42 @@
     var tmrStr = tmr.getFullYear() + '-' + (tmr.getMonth() + 1 < 10 ? '0' : '') + (tmr.getMonth() + 1) + '-' + (tmr.getDate() < 10 ? '0' : '') + tmr.getDate();
     if (dateStr === ymd) return '今天';
     if (dateStr === tmrStr) return '明天';
-    return dateStr.slice(5).replace('-', '/');
+    return String(dateStr || '').slice(5).replace('-', '/');
   }
 
   function renderBar() {
     if (!barEl || barDismissed || !document.body) return;
     var textNode = barEl.querySelector('.nab-text');
     var permBtn = barEl.querySelector('[data-nab="perm"]');
+    if (!textNode || !permBtn) return;
+
     if (lastStatus.permission !== 'granted' && lastStatus.permission !== 'unknown') {
-      textNode.textContent = '通知权限未开启，闹钟到点不会响';
+      textNode.textContent = '通知权限未开启，闹钟到点不会弹窗';
       textNode.className = 'nab-text nab-warn';
       permBtn.hidden = false;
       permBtn.textContent = '去开启';
       return;
     }
     if (lastStatus.exact === 'denied') {
-      textNode.textContent = '精确闹钟权限未开启，提醒可能延迟';
+      textNode.textContent = '精确闹钟权限未开启，提醒可能不准时';
       textNode.className = 'nab-text nab-warn';
       permBtn.hidden = false;
       permBtn.textContent = '开精确闹钟';
       return;
     }
+    if (lastStatus.fullScreen === 'denied') {
+      textNode.textContent = '全屏提醒权限未开启，息屏可能不弹窗';
+      textNode.className = 'nab-text nab-warn';
+      permBtn.hidden = false;
+      permBtn.textContent = '开全屏权限';
+      return;
+    }
     permBtn.hidden = true;
     textNode.className = 'nab-text' + (lastStatus.error ? ' nab-warn' : '');
     if (transientMsg) { textNode.textContent = transientMsg; return; }
-    if (lastStatus.error) {
-      textNode.textContent = lastStatus.error;
-      return;
-    }
-    if (!lastStatus.permission || lastStatus.permission === 'unknown') {
-      textNode.textContent = '正在同步系统闹钟…';
-      return;
-    }
+    if (lastStatus.error) { textNode.textContent = lastStatus.error; return; }
+    if (lastStatus.permission === 'unknown') { textNode.textContent = '正在同步系统闹钟…'; return; }
+
     var parts = ['已排 ' + lastStatus.scheduled + ' 条'];
     if (lastStatus.nextInfo) {
       var n = lastStatus.nextInfo;
@@ -204,9 +177,9 @@
       '<span class="nab-text">正在同步系统闹钟…</span>' +
       '<button type="button" class="nab-btn" data-nab="perm" hidden>去开启</button>' +
       '<button type="button" class="nab-btn nab-test" data-nab="test">试听</button>' +
+      '<button type="button" class="nab-btn" data-nab="guard">保活</button>' +
       '<button type="button" class="nab-btn" data-nab="refresh">刷新</button>' +
       '<button type="button" class="nab-close" data-nab="close" aria-label="收起状态条">×</button>';
-    // 挂进顶栏 header.bar 内部：继承 .bar 吸顶定位与 onTapOutside('.bar') 排除白名单
     var bar = document.querySelector('header.bar');
     if (bar) bar.appendChild(barEl);
     else document.body.appendChild(barEl);
@@ -215,10 +188,26 @@
       var btn = e.target && e.target.closest ? e.target.closest('[data-nab]') : null;
       if (!btn) return;
       var act = btn.getAttribute('data-nab');
+      var wb = nativePlugin();
       if (act === 'perm') {
         handlePermButton();
       } else if (act === 'test') {
-        ensurePermissions().then(function (ok) { if (ok) scheduleTestRing(); });
+        if (!wb || !wb.scheduleTestRing) { flashBar('原生闹钟插件未就绪，请重启 App', 8000); return; }
+        ensurePermissions().then(function (ok) {
+          if (!ok) { flashBar('请先允许通知权限再试听', 8000); return; }
+          wb.scheduleTestRing({ delaySeconds: 5 }).then(function () {
+            flashBar('已排 5 秒后试听：走原生闹钟链路，现在可立刻退出 App 或息屏验证', 12000);
+          }).catch(function () {
+            flashBar('排试听失败，请检查精确闹钟权限后重试', 8000);
+          });
+        });
+      } else if (act === 'guard') {
+        if (!wb) { flashBar('原生闹钟插件未就绪', 8000); return; }
+        if (wb.showGuardDialog) {
+          wb.showGuardDialog().catch(function () { if (wb.openSettings) wb.openSettings({ target: 'app' }); });
+        } else if (wb.openSettings) {
+          wb.openSettings({ target: 'app' });
+        }
       } else if (act === 'refresh') {
         flashBar('正在重新同步闹钟…', 5000);
         syncNotifications().then(function () {
@@ -234,255 +223,328 @@
   }
 
   function handlePermButton() {
+    var wb = nativePlugin();
     if (lastStatus.permission !== 'granted') {
       requestNotifyPermission().then(function (ok) {
-        if (!ok) flashBar('系统未再弹窗：请到 手机设置 → 应用管理 → 周工作台 → 通知 手动打开', 12000);
+        if (!ok && wb && wb.openSettings) wb.openSettings({ target: 'notifications' }).catch(function () {});
         syncNotifications();
       });
       return;
     }
-    var ln = plugin();
-    if (ln && ln.changeExactNotificationSetting) {
-      ln.changeExactNotificationSetting().then(function () {
-        return refreshExactPermission();
-      }).then(function () {
-        renderBar();
-        scheduleSync(300);
-      }).catch(function () {});
-    }
+    var target = lastStatus.exact === 'denied' ? 'exact' : (lastStatus.fullScreen === 'denied' ? 'fullscreen' : 'app');
+    if (wb && wb.openSettings) wb.openSettings({ target: target }).catch(function () {});
   }
 
-  /* ---------------- 权限与渠道 ---------------- */
+  /* ---------------- 权限与旧版通知清理 ---------------- */
+
+  function applyPermResult(p) {
+    if (!p) return;
+    if (p.display) lastStatus.permission = p.display;
+    if (p.exact_alarm) lastStatus.exact = p.exact_alarm;
+    if (p.full_screen) lastStatus.fullScreen = p.full_screen;
+  }
+
+  // 首启一次性自动跳到系统全屏提醒设置页（Android 14+ 对非时钟/电话应用默认收回 FSI 权限），之后由常驻按钮引导
+  function maybeGuideFullScreenPermission() {
+    var wb = nativePlugin();
+    if (!wb || !wb.openSettings) return;
+    if (lastStatus.permission !== 'granted' || lastStatus.fullScreen !== 'denied') return;
+    var seen = '';
+    try { seen = window.localStorage ? localStorage.getItem('wb_fsi_prompted_v1') : ''; } catch (_) {}
+    if (seen === '1') return;
+    flashBar('请开启「全屏提醒 / 锁屏显示」开关后返回，息屏才能弹出闹钟窗', 15000);
+    // 跳转成功后才记一次性标记；失败下次同步可再试，防假标记
+    Promise.resolve(wb.openSettings({ target: 'fullscreen' })).then(function () {
+      try { if (window.localStorage) localStorage.setItem('wb_fsi_prompted_v1', '1'); } catch (_) {}
+    }).catch(function () {});
+  }
 
   function requestNotifyPermission() {
-    var ln = plugin();
-    if (!ln) return Promise.resolve(false);
-    return ln.checkPermissions().then(function (p) {
-      if (p.display !== 'granted') return ln.requestPermissions();
-      return p;
-    }).then(function (p) {
-      if (p && p.display) lastStatus.permission = p.display;
+    var wb = nativePlugin();
+    if (!wb || !wb.requestPermissions) return Promise.resolve(false);
+    return Promise.resolve(wb.requestPermissions()).then(function (p) {
+      applyPermResult(p);
       renderBar();
       return lastStatus.permission === 'granted';
     }).catch(function () { return false; });
   }
 
-  function refreshExactPermission() {
-    var ln = plugin();
-    if (!ln || !ln.checkExactNotificationSetting) return Promise.resolve();
-    return ln.checkExactNotificationSetting().then(function (res) {
-      lastStatus.exact = (res && res.exact_alarm) || 'unknown';
-    }).catch(function () { lastStatus.exact = 'unknown'; });
+  function ensurePermissions() {
+    var wb = nativePlugin();
+    if (!wb || !wb.checkPermissions) return requestNotifyPermission();
+    return Promise.resolve(wb.checkPermissions()).then(function (p) {
+      applyPermResult(p);
+      renderBar();
+      if (lastStatus.permission === 'granted') return true;
+      return requestNotifyPermission();
+    }).catch(function () { return false; });
   }
 
-  function ensurePermissions() {
-    return requestNotifyPermission().then(function (ok) {
-      if (!ok) { renderBar(); return false; }
-      return refreshExactPermission().then(function () {
-        renderBar();
-        return true;
-      });
+  // 清理旧版 @capacitor/local-notifications 排过的通知与渠道，防升级后新旧两套同时响
+  var legacyCleaned = false;
+  function cleanupLegacyNotifications() {
+    if (legacyCleaned) return;
+    legacyCleaned = true;
+    var ln = legacyPlugin();
+    if (!ln) return;
+    try {
+      if (ln.getPending && ln.cancel) {
+        ln.getPending().then(function (res) {
+          var list = (res && res.notifications) || [];
+          if (!list.length) return null;
+          return ln.cancel({ notifications: list.map(function (n) { return { id: n.id }; }) });
+        }).catch(function () {});
+      }
+      if (ln.deleteChannel) {
+        ln.deleteChannel({ id: 'wb-alarm' }).catch(function () {});
+        ln.deleteChannel({ id: 'wb-alarm-v2' }).catch(function () {});
+      }
+    } catch (_) {}
+  }
+
+  /* ---------------- 排程同步（本地即时 + 网络对账） ---------------- */
+
+  function pushPlanToNative(built) {
+    var wb = nativePlugin();
+    if (!wb || !wb.setAlarms) {
+      lastStatus.error = '原生闹钟组件未就绪，请重启 App';
+      renderBar();
+      return Promise.resolve(false);
+    }
+    return Promise.resolve(wb.setAlarms({ alarms: built.notifications })).then(function (res) {
+      var count = res && typeof res.count === 'number' ? res.count : built.totalValid;
+      lastStatus.scheduled = count;
+      lastStatus.nextInfo = built.nextInfo;
+      lastStatus.error = null;
+      lastStatus.nativeOk = true;
+      renderBar();
+      return true;
+    }).catch(function (err) {
+      try { console.warn('[alarm] setAlarms failed', err); } catch (_) {}
+      lastStatus.error = '部分闹钟未写入系统，请检查精确闹钟权限后点刷新';
+      renderBar();
+      return false;
     });
   }
 
-  function setupNotificationChannel() {
-    var ln = plugin();
-    if (!ln) return Promise.resolve();
-    var chain = Promise.resolve();
-    if (ln.deleteChannel) {
-      chain = ln.deleteChannel({ id: LEGACY_CHANNEL_ID }).catch(function () {});
+  function readLocalFeed() {
+    if (window.WBAlarm && typeof window.WBAlarm.getFeedSnapshot === 'function') {
+      try { return window.WBAlarm.getFeedSnapshot(); } catch (_) {}
     }
-    return chain.then(function () {
-      if (!ln.createChannel) return null;
-      return ln.createChannel({
-        id: CHANNEL_ID,
-        name: '工作台闹钟响铃',
-        description: '安排与周规划的到点连续响铃提醒（24 秒铃音 + 震动）',
-        importance: 4,
-        visibility: 1,
-        sound: RINGTONE + '.mp3',
-        vibration: true,
-        lights: true,
-        lightColor: '#F5C518'
-      });
-    }).catch(function () {});
+    return lastFeed;
   }
 
-  /* ---------------- 增量同步 ---------------- */
-
-  function failNoPlugin() {
-    lastStatus.error = '原生通知组件未就绪，请重启 App';
-    renderBar();
+  function pushLocalFeedNow() {
+    var feed = readLocalFeed();
+    if (!feed) return Promise.resolve(false);
+    return pushPlanToNative(computeSchedulePlan(feed, Date.now()));
   }
 
-  var listenersBound = false;
-  function bindListeners(ln) {
-    if (listenersBound || !ln || !ln.addListener) return;
-    listenersBound = true;
-    ln.addListener('localNotificationReceived', onSystemNotificationReceived);
-    ln.addListener('localNotificationActionPerformed', onNotificationAction);
+  // 本地编辑（含未防抖落库的内联拨时）立即推到原生层：设完马上退出也不丢
+  function onLocalChange() {
+    feedReady = true;
+    pushLocalFeedNow();
+  }
+
+  // 离开 App（按 Home / 返回最小化 / 划后台）前：先冲刷防抖中的写请求，再立即推一次原生排程
+  function flushBeforeLeave() {
+    if (window.WBAlarm && typeof window.WBAlarm.flushPendingWrites === 'function') {
+      try { window.WBAlarm.flushPendingWrites(); } catch (_) {}
+    }
+    var localFeed = readLocalFeed();
+    // 冷启动首拉未完成时 getFeedSnapshot 返回初始 {items:[],plan:[]} 而非 null：绝不能把空列表推给原生清掉持久化排程；
+    // 只有确认拉过服务端 feed 或有过本地编辑（feedReady=true）后，空列表才是用户「确实清空」，允许推原生撤销。
+    if (!feedReady && (!localFeed || (!localFeed.items.length && !localFeed.plan.length))) return;
+    pushLocalFeedNow();
   }
 
   var syncSeq = 0;
+  var syncTimer = 0;
+
   function syncNotifications() {
-    var ln = plugin();
-    if (!ln) {
-      failNoPlugin();
-      return Promise.resolve();
+    var wb = nativePlugin();
+    if (!wb) {
+      lastStatus.error = '原生闹钟组件未就绪，请重启 App';
+      lastStatus.permission = 'unknown';
+      renderBar();
+      return Promise.resolve(false);
     }
     var seq = ++syncSeq;
-    bindListeners(ln);
-    var timeout = setTimeout(function () {
+    bindListeners(wb);
+
+    var permP = wb.checkPermissions ? Promise.resolve(wb.checkPermissions()).then(function (p) {
       if (seq !== syncSeq) return;
-      lastStatus.error = '系统通知响应超时，请点刷新重试';
+      applyPermResult(p);
       renderBar();
-    }, 8000);
+      maybeGuideFullScreenPermission();
+    }).catch(function () {}) : Promise.resolve();
 
-    return refreshExactPermission().then(function () {
-      return ln.checkPermissions();
-    }).then(function (p) {
-      if (seq !== syncSeq) { clearTimeout(timeout); return null; }
-      lastStatus.permission = p.display;
-      renderBar();
-      if (p.display !== 'granted') { clearTimeout(timeout); return null; }
-      return Promise.all([
-        fetch(API_BASE + '/api/alarms', { cache: 'no-store' }).then(function (r) {
-          if (!r.ok) {
-            try { console.warn('[alarm] fetch status', r.status); } catch (_) {}
-            throw new Error('拉取提醒失败，请检查网络后点刷新');
-          }
-          return r.json();
-        }),
-        // 不能用「失败当空列表」兜底：pending 未知时重排会把全部未变提醒都当新增，破坏增量 diff
-        ln.getPending().catch(function (e) {
-          try { console.warn('[alarm] getPending failed', e); } catch (_) {}
-          throw new Error('读取系统闹钟失败，请点刷新重试');
-        })
-      ]).then(function (pair) {
-        if (seq !== syncSeq) return; // 已有更新的同步请求顶掉本次，丢弃过期慢结果
-        var built = computeSchedulePlan(pair[0], Date.now());
-        var pending = (pair[1] && pair[1].notifications) || [];
-        var diff = planPendingDiff(built.notifications, pending);
+    // 本地立即先推一次已知的非空 feed（若本地还没有拉取结果则不推，绝不拿空列表误清已持久化的原生排程）
+    var localFeed = readLocalFeed();
+    var immediateP = localFeed && (localFeed.items.length || localFeed.plan.length) ? pushLocalFeedNow() : Promise.resolve(false);
 
-        var step = diff.cancelIds.length
-          ? ln.cancel({ notifications: diff.cancelIds.map(function (id) { return { id: id }; }) })
-          : Promise.resolve();
-        return step.then(function () {
-          if (seq !== syncSeq) return;
-          return diff.scheduleList.length ? ln.schedule({ notifications: diff.scheduleList }) : null;
-        }).then(function () {
-          clearTimeout(timeout);
-          if (seq !== syncSeq) return;
-          lastStatus.scheduled = built.totalValid;
-          lastStatus.nextInfo = built.nextInfo;
-          lastStatus.error = null;
+    return Promise.all([permP, immediateP]).then(function () {
+      if (seq !== syncSeq) return false;
+      return fetch(API_BASE + '/api/alarms', { cache: 'no-store' }).then(function (r) {
+        if (!r.ok) throw new Error('fetch failed');
+        return r.json();
+      }).then(function (data) {
+        if (seq !== syncSeq) return false; // 并发序号锁：慢的旧响应直接丢弃
+        lastFeed = { items: data.items || [], plan: data.plan || [] };
+        feedReady = true;
+        return pushPlanToNative(computeSchedulePlan(lastFeed, Date.now()));
+      }).catch(function (err) {
+        try { console.warn('[alarm] fetch failed', err); } catch (_) {}
+        if (seq !== syncSeq) return false;
+        // 网络失败不清空原生已有排程（本地持久化闹钟照常生效）
+        if (!lastStatus.nativeOk) {
+          lastStatus.error = '拉取提醒失败，请检查网络后点刷新';
           renderBar();
-        });
+        }
+        return false;
       });
-    }).catch(function (err) {
-      clearTimeout(timeout);
-      if (seq !== syncSeq) return;
-      lastStatus.error = (err && err.message) ? err.message : '闹钟同步失败，请点刷新重试';
-      renderBar();
     });
   }
 
-  function scheduleTestRing() {
-    var ln = plugin();
-    if (!ln) return;
-    ln.schedule({
-      notifications: [{
-        id: TEST_NOTIF_ID,
-        title: '测试闹钟 · 铃声正常',
-        body: '这是系统闹钟测试提醒，听到连续铃声说明后台提醒没问题。',
-        schedule: { at: new Date(Date.now() + 5000), allowWhileIdle: true },
-        channelId: CHANNEL_ID,
-        sound: RINGTONE,
-        autoCancel: true,
-        extra: { test: true }
-      }]
-    }).then(function () {
-      flashBar('已排 5 秒后测试响铃：现在锁屏等 5 秒（测后台就把 App 切到后台）', 10000);
-    }).catch(function () {
-      flashBar('排测试失败，请检查通知权限后重试', 8000);
-    });
+  function scheduleSync(delay) {
+    if (!nativePlugin()) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () { syncNotifications(); }, typeof delay === 'number' ? delay : 0);
   }
 
-  /* ---------------- 与网页响铃引擎协同 ---------------- */
+  /* ---------------- 响铃状态双向同步 ---------------- */
 
-  var bc = null;
-  function getBroadcast() {
-    if (bc) return bc;
-    if (typeof BroadcastChannel === 'function') {
-      try { bc = new BroadcastChannel('wb-alarm'); } catch (_) { bc = null; }
-    }
-    return bc;
+  function mapNativeRingToWeb(r) {
+    var kind = r.kind || 'item';
+    var ikey = String(r.ikey || '');
+    var bid = r.bid || ((kind === 'item' ? 'i:' : 'p:') + String(r.recId || ''));
+    var dateStr = r.dateStr || '';
+    return {
+      key: ikey,
+      bid: bid,
+      kind: kind,
+      id: String(r.recId || ''),
+      title: r.title || '工作台提醒',
+      note: r.note || '',
+      time: r.timeText || '',
+      sub: r.sub || (kind === 'plan' ? '本周规划' : '到点提醒'),
+      date: kind === 'item' ? dateStr : '',
+      week: r.week || '',
+      alarmDate: kind === 'plan' ? dateStr : ''
+    };
   }
 
-  function onSystemNotificationReceived(notif) {
-    if (!notif || document.hidden) return;
-    // 「试听」通知在任何状态都走系统铃声，方便真实验证系统渠道
-    if (notif.extra && notif.extra.test) return;
-
-    var ln = plugin();
-    // 1. 立即撤掉刚弹出的系统通知（同时停掉系统铃声），避免持续双响
-    if (ln && ln.removeDeliveredNotifications) {
-      ln.removeDeliveredNotifications({ notifications: [{ id: notif.id }] }).catch(function () {});
+  function applyNativeState(state) {
+    if (!state || !window.WBAlarm) return;
+    if (typeof window.WBAlarm.markFiredKeys === 'function') {
+      window.WBAlarm.markFiredKeys(state.firedKeys || []);
     }
-    // 2. 强制刷新网页闹钟 feed（含电脑端刚新增的闹钟），交给网页响铃卡接棒响铃（保留 fired 去重与 snooze 交互）
-    if (window.WBAlarm && typeof window.WBAlarm.refreshFeedNow === 'function') {
-      try { Promise.resolve(window.WBAlarm.refreshFeedNow()).catch(function () {}); } catch (_) {}
+    // 网页不可见（如原生全屏窗正盖在上面）时只记 fired 不改网页 DOM，避免后台重绘与动画空转；回前台 pullRingState 再同步
+    if (document.hidden) return;
+    if (typeof window.WBAlarm.syncRingQueue === 'function') {
+      var rings = Array.isArray(state.rings) ? state.rings : [];
+      window.WBAlarm.syncRingQueue(rings.map(mapNativeRingToWeb));
     }
   }
 
-  function onNotificationAction(ev) {
-    var notif = (ev && ev.notification) || {};
-    var key = (notif.extra && notif.extra.ikey) || null;
-    if (key) {
-      // 复用 ADR-0011 已有的 fired 广播协议：网页收到后标记已响并关闭对应响铃卡，不再补响
-      var ch = getBroadcast();
-      if (ch) { try { ch.postMessage({ type: 'fired', key: key }); } catch (_) {} }
-    }
-    scheduleSync(800);
+  function pullRingState() {
+    var wb = nativePlugin();
+    if (!wb || !wb.getRingState) return Promise.resolve(null);
+    return Promise.resolve(wb.getRingState()).then(function (st) {
+      applyNativeState(st);
+      return st;
+    }).catch(function () { return null; });
+  }
+
+  // 网页响铃卡点击后通知原生执行对应动作（dismiss / snooze），停止原生循环铃声与震动
+  function ringAction(payload) {
+    var wb = nativePlugin();
+    if (!wb || !wb.ringAction || !payload) return Promise.resolve(false);
+    return Promise.resolve(wb.ringAction(payload)).then(function (st) {
+      applyNativeState(st);
+      return true;
+    }).catch(function () { return false; });
+  }
+
+  function startRingsFromWeb(list) {
+    var wb = nativePlugin();
+    if (!wb || !wb.startRings || !list || !list.length) return Promise.resolve(false);
+    var wanted = {};
+    list.forEach(function (r) { if (r && r.ikey) wanted[r.ikey] = true; });
+    return Promise.resolve(wb.startRings({ rings: list })).then(function (st) {
+      applyNativeState(st);
+      // 原生已在响（去重命中 started=0 但 rings 非空）同样算成功，绝不误判失败去叠网页铃声
+      var active = (st && Array.isArray(st.rings)) ? st.rings : [];
+      return active.some(function (r) { return r && wanted[r.ikey]; });
+    }).catch(function () { return false; });
+  }
+
+  var listenersBound = false;
+  function bindListeners(wb) {
+    if (listenersBound || !wb || !wb.addListener) return;
+    listenersBound = true;
+    try {
+      wb.addListener('nativeRingStateChanged', function (st) { applyNativeState(st); });
+      wb.addListener('nativeFeedChanged', function () {
+        if (window.WBAlarm && window.WBAlarm.refreshFeedNow) {
+          Promise.resolve(window.WBAlarm.refreshFeedNow()).then(function () { pushLocalFeedNow(); });
+        }
+      });
+    } catch (_) {}
   }
 
   /* ---------------- 生命周期 ---------------- */
 
-  var syncTimer = 0;
-  function scheduleSync(delay) {
-    if (!plugin()) return;
-    clearTimeout(syncTimer);
-    syncTimer = setTimeout(function () { syncNotifications(); }, delay || 1500);
-  }
-
   function init() {
     mountBar();
-    setupNotificationChannel().then(function () {
-      scheduleSync(600);
-      setInterval(function () { scheduleSync(0); }, 45000);
+    cleanupLegacyNotifications();
 
-      bindListeners(plugin());
-
-      var onceTap = function () {
-        document.removeEventListener('pointerdown', onceTap, true);
-        ensurePermissions().then(function (ok) { if (ok) scheduleSync(300); });
-      };
-      document.addEventListener('pointerdown', onceTap, true);
+    var app = window.WBPlugin ? window.WBPlugin('App') : null;
+    if (app && app.addListener) {
+      app.addListener('pause', function () { flushBeforeLeave(); });
+      app.addListener('resume', function () {
+        scheduleSync(0);
+        pullRingState();
+      });
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) flushBeforeLeave();
+      else { pullRingState(); scheduleSync(0); }
     });
+
+    bindListeners(nativePlugin());
+    pullRingState(); // 启动即拉一次原生正在响铃状态，不依赖 retain 事件，防启动窗口期丢响铃卡
+    syncNotifications();
+    setInterval(function () {
+      scheduleSync(0);
+    }, 45000);
+    setInterval(function () {
+      if (!document.hidden) pullRingState();
+    }, 4000);
+
+    var onceTap = function () {
+      document.removeEventListener('pointerdown', onceTap, true);
+      ensurePermissions().then(function (ok) { if (ok) scheduleSync(0); });
+    };
+    document.addEventListener('pointerdown', onceTap, true);
   }
 
   window.WBNativeAlarm = {
     init: init,
     scheduleSync: scheduleSync,
     syncNow: syncNotifications,
+    onLocalChange: onLocalChange,
+    flushBeforeLeave: flushBeforeLeave,
+    ringAction: ringAction,
+    startRingsFromWeb: startRingsFromWeb,
+    buildRingPayload: buildRingPayload,
+    pullRingState: pullRingState,
     _internal: {
       computeSchedulePlan: computeSchedulePlan,
-      planPendingDiff: planPendingDiff,
-      onSystemNotificationReceived: onSystemNotificationReceived,
-      onNotificationAction: onNotificationAction,
-      hashId: hashId,
-      CHANNEL_ID: CHANNEL_ID,
-      TEST_NOTIF_ID: TEST_NOTIF_ID
+      buildRingPayload: buildRingPayload,
+      applyNativeState: applyNativeState,
+      mapNativeRingToWeb: mapNativeRingToWeb,
+      maybeGuideFullScreenPermission: maybeGuideFullScreenPermission
     }
   };
 

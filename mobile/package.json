@@ -8,7 +8,9 @@
     "sync": "npm run build:web && cap sync android",
     "test": "node scripts/test-bridge.mjs",
     "icons": "node scripts/apply-icon.mjs",
-    "apk": "node scripts/build-apk.mjs"
+    "apk": "node scripts/build-apk.mjs",
+    "test:native": "node scripts/test-native.mjs",
+    "test:emulator": "node scripts/test-emulator.mjs"
   },
   "dependencies": {
     "@capacitor/android": "7.6.11",

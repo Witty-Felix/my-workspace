@@ -19,4 +19,13 @@
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
     </style>
+
+    <!-- 到点提醒全屏窗：脱离 AppCompat 直接用框架 Activity，进程冷启动也能毫秒级弹出 -->
+    <style name="AlarmActivityTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowBackground">#F5F3EC</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>

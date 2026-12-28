@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="alarm_root" type="id" />
+    <item name="alarm_time" type="id" />
+    <item name="alarm_title" type="id" />
+    <item name="alarm_sub" type="id" />
+    <item name="alarm_more" type="id" />
+    <item name="alarm_snooze" type="id" />
+    <item name="alarm_ok" type="id" />
+    <item name="alarm_done" type="id" />
+</resources>

@@ -89,5 +89,16 @@ printf '%s\n' "$hover_out"
 case "$hover_out" in *"✗"*) fail=1;; esac
 
 echo
+echo "== 7. 时间夹具期望值（先固定成常量再断言，防跨整分钟两次实时求值不一致）=="
+# 曾踩坑：PATCH 用 pastHHmm(60)、等 2.3s 后断言又调一次 pastHHmm(60)，跨过整分钟边界差 1 分钟偶发失败，插桩加延时还会掩盖它。
+phits="$(grep -rnE '(===|!==)[[:space:]]*pastHHmm\(' scripts/smoke-*.mjs 2>/dev/null || true)"
+if [ -n "$phits" ]; then
+  bad "断言里直接实时调用 pastHHmm(...) 比较（先 const expected = pastHHmm(...) 固定一次再用 expected 比较）"
+  printf '%s\n' "$phits" | sed 's/^/      /'
+else
+  ok "没有裸比较实时 pastHHmm(...) 的断言"
+fi
+
+echo
 if [ "$fail" -ne 0 ]; then echo "✗ check 未通过"; exit 1; fi
 echo "✓ check 全部通过"

@@ -1,23 +1,11 @@
-// 一键出签名 APK：build:web → robocopy 同步到纯英文长路径构建目录（避开 AGP 中文路径限制）→
+// 一键出签名 APK：build:web → 同步到纯英文构建目录（避开 AGP 中文路径限制）→
 // assembleRelease → 强制 apksigner 验签 → 拷回 mobile/out/。
 // 缺签名配置或验签不通过一律报错退出（fail-closed），绝不把未签名包当成交付物。
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-
-// 目录复制：Windows 用 robocopy 增量覆盖（不用 fs.rmSync 删大缓存目录，不触发回收站超时），其余平台用 cpSync
-function copyDir(from, to, extraArgs = []) {
-  fs.mkdirSync(to, { recursive: true });
-  if (process.platform === 'win32') {
-    const r = spawnSync('robocopy', [from, to, '/E', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', ...extraArgs], { stdio: 'pipe', encoding: 'utf8' });
-    if (r.error || r.status === null || r.status > 7) {
-      throw new Error(`robocopy 失败(${r.status})：${from} -> ${to}\n${r.stdout || ''}`);
-    }
-    return;
-  }
-  fs.cpSync(from, to, { recursive: true });
-}
+import { stageAndroidProject } from './lib/android-stage.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mobileDir = path.resolve(here, '..');
@@ -33,36 +21,12 @@ execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'sync'], 
   cwd: mobileDir, stdio: 'inherit', shell: process.platform === 'win32'
 });
 
-// 2. 纯英文长路径构建目录
-const sdkDir = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
-  || path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk');
+// 2. 纯英文长路径构建目录同步
 const tmpRoot = process.env.WB_ANDROID_BUILD_DIR
   || path.join(process.env.LOCALAPPDATA || 'C:\\Temp', 'wb-apk-build');
-const dstAndroid = path.join(tmpRoot, 'android');
-// 保留 dst 的 build / .gradle 增量缓存，仅增量覆盖源码；assets/public 用 /MIR 镜像保证无旧资源残留
-copyDir(srcAndroid, dstAndroid, ['/XD', '.gradle', 'build', '/XF', 'local.properties']);
-const rMir = process.platform === 'win32'
-  ? spawnSync('robocopy', [
-      path.join(srcAndroid, 'app', 'src', 'main', 'assets', 'public'),
-      path.join(dstAndroid, 'app', 'src', 'main', 'assets', 'public'),
-      '/MIR', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'
-    ], { stdio: 'pipe', encoding: 'utf8' })
-  : null;
-if (process.platform === 'win32' && (rMir.error || rMir.status === null || rMir.status > 7)) {
-  throw new Error(`robocopy /MIR 失败(${rMir.status})：${rMir.stdout || ''}`);
-}
-fs.writeFileSync(path.join(dstAndroid, 'local.properties'), `sdk.dir=${sdkDir.replace(/\\/g, '\\\\')}\n`, 'utf8');
-
-// capacitor.settings.gradle 用 ../node_modules/<pkg> 引用插件子工程，按原相对结构复制真实文件
-const settingsText = fs.readFileSync(path.join(srcAndroid, 'capacitor.settings.gradle'), 'utf8');
-const relPaths = [...settingsText.matchAll(/new File\('\.\.\/(node_modules\/[^']+)'\)/g)].map((m) => m[1]);
-if (!relPaths.length) throw new Error('未解析到插件子工程路径');
-for (const rel of relPaths) {
-  copyDir(path.join(mobileDir, rel), path.join(tmpRoot, rel));
-}
+const { dstAndroid, sdkDir, gradleCmd } = stageAndroidProject(mobileDir, tmpRoot);
 
 // 3. 调用 gradle wrapper 构建 Release
-const gradleCmd = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
 execFileSync(gradleCmd, ['assembleRelease', '--console=plain'], {
   cwd: dstAndroid, stdio: 'inherit', shell: true
 });

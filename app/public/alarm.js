@@ -20,6 +20,7 @@
   let openInline = null;                     // { kind:'item'|'plan', id }
   const pendingWrites = new Map();           // 防抖合并中的内联写：key -> { kind, rec, timer }
   let audioCtx = null;
+  let webRingTimer = 0;                      // 循环铃音定时器（纯网页或原生启动失败兜底时使用）
   let channel = null;
   let lastAlarmCtrlDown = 0;
   let edDraft = null;                        // 手机编辑弹框里的闹钟草稿 { on, time }
@@ -70,6 +71,10 @@
       if (seq !== feedSeq) return;   // 已被更新的一次请求顶掉，丢弃旧响应
       feed = { items: data.items || [], plan: data.plan || [] };
       armTimer();
+      // 原生壳内：服务端最新 feed 一到手立即同步原生排程（覆盖编辑框保存走 refreshFeedNow 的路径）
+      if (window.WBNativeAlarm && typeof window.WBNativeAlarm.onLocalChange === 'function') {
+        window.WBNativeAlarm.onLocalChange();
+      }
     } catch (_) {
       // 拉取失败静默：保留现有 feed 继续本地定时，不打断界面
     }
@@ -100,6 +105,10 @@
       if (removed) renderRings();
     }
     armTimer();
+    // 原生壳内：本地改动立即同步进原生 AlarmManager + 持久存储，不等 300ms 写防抖或网络返回
+    if (window.WBNativeAlarm && typeof window.WBNativeAlarm.onLocalChange === 'function') {
+      window.WBNativeAlarm.onLocalChange();
+    }
   }
 
   /* ---------------- 写回服务端（乐观本地 + enqueueWrite 串行） ---------------- */
@@ -590,10 +599,8 @@
     timer = setTimeout(armTimer, wait);
   }
 
-  function onFire(list) {
+  function pushWebRingEntries(list) {
     list.forEach((x) => {
-      fired.add(x.key);
-      snooze.delete(x.bid);
       if (!ringQueue.some((r) => r.key === x.key)) {
         ringQueue.push({
           key: x.key, bid: x.bid, kind: x.kind, id: x.rec.id,
@@ -608,8 +615,47 @@
       }
       if (channel) { try { channel.postMessage({ type: 'fired', key: x.key }); } catch (_) {} }
     });
-    playRingSound();
-    vibrateNow();
+  }
+
+  function onFire(list) {
+    list.forEach((x) => {
+      fired.add(x.key);
+      snooze.delete(x.bid);
+    });
+    // 原生壳内默认交原生服务循环发声；若原生桥返回失败则回退网页循环铃声 + 网页响铃卡，保证绝不静默
+    if (window.WBNativeAlarm && typeof window.WBNativeAlarm.startRingsFromWeb === 'function' && typeof window.WBNativeAlarm.buildRingPayload === 'function') {
+      const payloads = list.map((x) => window.WBNativeAlarm.buildRingPayload(x.kind, x.rec, Date.now(), { ikey: x.key }));
+      Promise.resolve(window.WBNativeAlarm.startRingsFromWeb(payloads)).then((ok) => {
+        if (!ok) {
+          pushWebRingEntries(list);
+          playRingSound(true);
+          vibrateNow(true);
+          renderRings();
+        }
+      }).catch(() => {
+        pushWebRingEntries(list);
+        playRingSound(true);
+        vibrateNow(true);
+        renderRings();
+      });
+      return;
+    }
+    pushWebRingEntries(list);
+    playRingSound(false);
+    vibrateNow(false);
+    renderRings();
+  }
+
+  // 只有用户可见字段（渲染内容）变了才重画响铃界面；未变时绝不重建节点，防按住松手之间点击被吞
+  function ringSigOf(list) {
+    return (list || []).map((r) => [r.key, r.title, r.note || '', r.time, r.sub].join(' ')).join(' | ');
+  }
+
+  function syncRingQueue(nativeItems) {
+    if (!deps || !Array.isArray(nativeItems)) return;
+    nativeItems.forEach((item) => { fired.add(item.key); });
+    if (ringSigOf(ringQueue) === ringSigOf(nativeItems)) return;
+    ringQueue.splice(0, ringQueue.length, ...nativeItems.map((item) => ({ ...item })));
     renderRings();
   }
 
@@ -623,8 +669,7 @@
     } catch (_) {}
   }
 
-  function playRingSound() {
-    ensureAudioUnlocked();
+  function playMelodyOnce() {
     if (!audioCtx) return;
     try {
       const t0 = audioCtx.currentTime + 0.02;
@@ -648,18 +693,40 @@
     } catch (_) {}
   }
 
-  function vibrateNow() {
-    try { if (navigator.vibrate) navigator.vibrate([260, 120, 260, 120, 420]); } catch (_) {}
+  function playRingSound(forceWeb) {
+    // 原生壳内默认由 AlarmRingService 循环发声；forceWeb=true 仅在原生启动失败兜底时启用网页铃声
+    if (window.WBNativeAlarm && !forceWeb) return;
+    ensureAudioUnlocked();
+    if (webRingTimer || !audioCtx) return;
+    playMelodyOnce();
+    webRingTimer = setInterval(() => {
+      if (!ringQueue.length) { stopRingSound(); return; }
+      playMelodyOnce();
+      vibrateNow(true);
+    }, 2100);
   }
 
-  function removeRing(key) {
+  function stopRingSound() {
+    if (webRingTimer) { clearInterval(webRingTimer); webRingTimer = 0; }
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch (_) {}
+  }
+
+  function vibrateNow(force) {
+    try { if (navigator.vibrate && (force || !window.WBNativeAlarm)) navigator.vibrate([260, 120, 260, 120, 420]); } catch (_) {}
+  }
+
+  function removeRing(key, nativeAction) {
     const i = ringQueue.findIndex((r) => r.key === key);
     if (i >= 0) ringQueue.splice(i, 1);
+    if (window.WBNativeAlarm && typeof window.WBNativeAlarm.ringAction === 'function') {
+      window.WBNativeAlarm.ringAction({ action: nativeAction || 'dismiss', ikey: key, fromWeb: true });
+    }
     renderRings();
   }
 
   function renderRings() {
     if (!deps) return;
+    if (!ringQueue.length) stopRingSound();
     if (!deps.isNarrow()) {
       if (ringDlg && ringDlg.open) ringDlg.close();
       renderBanners();
@@ -681,7 +748,10 @@
       bannerHost.className = 'alm-bhost';
       document.body.appendChild(bannerHost);
     }
+    const sig = ringSigOf(ringQueue);
+    if (bannerHost.dataset.rsig === sig && bannerHost.childElementCount === ringQueue.length) return;
     bannerHost.textContent = '';
+    bannerHost.dataset.rsig = sig;
     ringQueue.forEach((r) => {
       const el = document.createElement('div');
       el.className = 'alm-banner';
@@ -696,7 +766,7 @@
       el.querySelector('.alm-b-title').textContent = r.title;
       el.querySelector('.alm-b-sub').textContent = r.sub + (r.note ? ' · ' + r.note : '');
       el.querySelector('[data-ract="snooze"]').addEventListener('click', () => snoozeRing(r.key));
-      el.querySelector('[data-ract="ok"]').addEventListener('click', () => removeRing(r.key));
+      el.querySelector('[data-ract="ok"]').addEventListener('click', () => removeRing(r.key, 'dismiss'));
       bannerHost.appendChild(el);
     });
   }
@@ -708,7 +778,7 @@
     ringDlg.className = 'editor ring-dialog';
     ringDlg.addEventListener('cancel', (e) => {
       e.preventDefault();
-      if (ringQueue.length) removeRing(ringQueue[0].key);
+      if (ringQueue.length) removeRing(ringQueue[0].key, 'dismiss');
     });
     document.body.appendChild(ringDlg);
     return ringDlg;
@@ -720,7 +790,10 @@
       return;
     }
     const dlg = ensureRingDialog();
+    const sig = ringSigOf(ringQueue);
+    if (dlg.open && dlg.dataset.rsig === sig) return;
     const r = ringQueue[0];
+    dlg.dataset.rsig = sig;
     dlg.innerHTML =
       `<div class="ring-body">` +
         `<div class="ring-badge">${bellSvg(28, 'alm-ring-ico')}</div>` +
@@ -733,14 +806,15 @@
           `<button type="button" class="btn ghost" data-ract="snooze">10 分钟后再响</button>` +
           `<button type="button" class="btn primary" data-ract="ok">知道了</button>` +
         `</div>` +
-        `<button type="button" class="ring-done-btn" data-ract="done">✓ 顺手划掉完成</button>` +
+        (r.kind === 'test' ? '' : `<button type="button" class="ring-done-btn" data-ract="done">✓ 顺手划掉完成</button>`) +
       `</div>`;
     dlg.querySelector('.ring-title').textContent = r.title;
     dlg.querySelector('.ring-sub').textContent = r.sub + (r.note ? ' · ' + r.note : '');
     dlg.querySelector('[data-ract="snooze"]').addEventListener('click', () => snoozeRing(r.key));
-    dlg.querySelector('[data-ract="ok"]').addEventListener('click', () => removeRing(r.key));
-    dlg.querySelector('[data-ract="done"]').addEventListener('click', () => {
-      removeRing(r.key);
+    dlg.querySelector('[data-ract="ok"]').addEventListener('click', () => removeRing(r.key, 'dismiss'));
+    const doneBtn = dlg.querySelector('[data-ract="done"]');
+    if (doneBtn) doneBtn.addEventListener('click', () => {
+      removeRing(r.key, 'dismiss');
       deps.completeFromRing(r);
     });
     if (!dlg.open) dlg.showModal();
@@ -749,6 +823,14 @@
   function snoozeRing(key) {
     const r = ringQueue.find((x) => x.key === key);
     if (!r) return;
+    if (window.WBNativeAlarm && typeof window.WBNativeAlarm.ringAction === 'function') {
+      // 原生壳内推迟交给原生 AlarmManager：退出 App 或划掉后台后 10 分钟照样响
+      removeRing(key, 'snooze');
+      const tn = new Date(Date.now() + 10 * 60 * 1000);
+      armTimer();
+      deps.toast(`已推迟到 ${pad2(tn.getHours())}:${pad2(tn.getMinutes())} 再响`);
+      return;
+    }
     const until = Date.now() + 10 * 60 * 1000;
     snooze.set(r.bid, until);
     const t = new Date(until);
@@ -814,5 +896,11 @@
     forgetDeleted: (kind, id) => notifyLocalChange(kind, null, id),
     refreshFeedNow: refreshFeed,
     recentAlarmControlDown: () => Date.now() - lastAlarmCtrlDown < 350,
+    // 以下供原生壳桥接调用；纯网页行为与静止态 DOM 不受影响
+    getFeedSnapshot: () => ({ items: feed.items.slice(), plan: feed.plan.slice() }),
+    flushPendingWrites: () => { flushAllPending(); },
+    syncRingQueue,
+    markFiredKeys: (keys) => { if (Array.isArray(keys)) keys.forEach((k) => { if (k) fired.add(k); }); },
+    isSounding: () => !!webRingTimer,
   };
 })();

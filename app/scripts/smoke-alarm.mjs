@@ -253,17 +253,26 @@ try {
   check(await hD.js(`!Array.from(document.querySelectorAll('.alm-banner')).some((b) => b.textContent.includes('别标签已响过'))`), 'BroadcastChannel 已响过的同一实例本页不再重复响');
 
   // 触发真实到点：把时间设在 60 秒前（处于 15 分钟补响窗口内），重拉 feed 立即触发顶部横幅
-  await apiJ(hD.BASE, 'PATCH', `/api/items/${c1.body.item.id}`, { alarm: { time: pastHHmm(60) } });
+  const dueHHmm = pastHHmm(60); // 固定一次期望值：跨整分钟边界时不能 PATCH 用一个时刻、断言另算一个新时刻
+  await apiJ(hD.BASE, 'PATCH', `/api/items/${c1.body.item.id}`, { alarm: { time: dueHHmm } });
   await hD.js(`WBAlarm.refreshFeedNow()`);
   await sleep(500);
   check(await hD.js(`!!document.querySelector('.alm-banner') && document.querySelector('.alm-b-title')?.textContent === '晨间安排甲'`), '到点触发电脑端顶部便利贴横幅（内容对应、非模态）');
   check(await hD.js(`!document.getElementById('ringDialog') || !document.getElementById('ringDialog').open`), '电脑端到点不弹手机模态响铃框');
+  check(await hD.js(`WBAlarm.isSounding() === true`), '到点后网页铃声进入发声状态');
+  await sleep(2300); // 旧版 Web Audio 只响约 1.95 秒，超过 2.3 秒仍在发声才证明已改为持续循环
+  check(await hD.js(`WBAlarm.isSounding() === true && !!document.querySelector('.alm-banner')`), '网页循环铃声超过 2.3 秒仍持续响，不是只响几秒就停');
+  await hD.js(`window.__deskBannerBtn = document.querySelector('.alm-banner [data-ract="ok"]')`);
+  await hD.js(`window.dispatchEvent(new Event('resize'))`);
+  await sleep(60);
+  check(await hD.js(`document.querySelector('.alm-banner [data-ract="ok"]') === window.__deskBannerBtn`), '桌面横幅 resize 时内容未变不重建按钮节点');
 
   // 推迟：点「10 分钟后再响」关闭横幅且服务端 alarm.time 不被篡改
   await clickMouse(hD, `.alm-banner [data-ract="snooze"]`);
+  check(await hD.js(`WBAlarm.isSounding() === false`), '点「10 分钟后再响」后网页循环铃声立即停止');
   const afterSnoozeApi = await apiJ(hD.BASE, 'GET', `/api/items?from=${todayStr}&to=${todayStr}`);
   const c1AfterSnooze = afterSnoozeApi.body.items.find((x) => x.id === c1.body.item.id);
-  check(!(await hD.js(`!!document.querySelector('.alm-banner')`)) && c1AfterSnooze.alarm.time === pastHHmm(60) && !c1AfterSnooze.doneAt, '「10 分钟后再响」关闭横幅，不篡改设定时刻、不标完成');
+  check(!(await hD.js(`!!document.querySelector('.alm-banner')`)) && c1AfterSnooze.alarm.time === dueHHmm && !c1AfterSnooze.doneAt, '「10 分钟后再响」关闭横幅，不篡改设定时刻、不标完成');
 
   // 推迟期间勾完成再取消：改名/改完成态不清临时推迟，不因原定时刻已过立刻又响
   await clickMouse(hD, `document.querySelector('#week .card .tick')`);
@@ -435,4 +444,213 @@ try {
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);
+
+/* ================= D. 原生桥与网页响铃卡协同（真实 Chromium DOM） ================= */
+console.log('\n== D. 原生闹钟桥与网页响铃卡双向同步（390 真触屏） ==');
+const fsMod = await import('node:fs');
+const pathMod = await import('node:path');
+const nativeAlarmSrc = fsMod.readFileSync(pathMod.resolve('..', 'mobile', 'src', 'native-alarm.js'), 'utf8');
+const hN = await startHarness({ work: '.alarm-native-smoke', port: 8205, fixture: false, emptyData: true, emulate: { width: 390, height: 844, mobile: true } });
+
+function futureSlot(minsAhead = 30) {
+  const d = new Date(Date.now() + minsAhead * 60 * 1000);
+  return {
+    date: `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`,
+    time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
+    atMs: new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), 0, 0).getTime(),
+  };
+}
+
+try {
+  await hN.ready();
+  const slot = futureSlot(40);
+  const c = await apiJ(hN.BASE, 'POST', '/api/items', { date: slot.date, slot: 'pm', title: '原生同步目标卡', alarm: { time: slot.time } });
+  const itemId = c.body.item.id;
+  const ikey = `i:${itemId}@${slot.atMs}`;
+
+  await hN.js(`
+    (() => {
+      window.__wbMock = {
+        setAlarmsCalls: [], ringActions: [], testRings: 0, guardShown: 0, settingsTargets: [], listeners: {},
+        activeRings: [], firedKeys: [], failNextStartRings: false,
+        perm: { display: 'granted', exact_alarm: 'granted', full_screen: 'granted', battery_unrestricted: true },
+        setAlarms(arg) {
+          this.setAlarmsCalls.push(arg.alarms.map((a) => ({ ...a })));
+          return Promise.resolve({ count: arg.alarms.length });
+        },
+        getRingState() {
+          return Promise.resolve({ ringing: this.activeRings.length > 0, rings: this.activeRings, firedKeys: this.firedKeys, permissions: this.perm });
+        },
+        checkPermissions() { return Promise.resolve(this.perm); },
+        requestPermissions() { return Promise.resolve(this.perm); },
+        scheduleTestRing(arg) { this.testRings++; return Promise.resolve({ ok: true, delaySeconds: arg && arg.delaySeconds }); },
+        showGuardDialog() { this.guardShown++; return Promise.resolve({ shown: true }); },
+        openSettings(arg) { this.settingsTargets.push(arg.target); return Promise.resolve({ opened: true }); },
+        ringAction(arg) {
+          this.ringActions.push({ ...arg });
+          if (arg.action === 'dismiss' || arg.action === 'snooze' || arg.action === 'done') {
+            this.activeRings = this.activeRings.filter((r) => r.ikey !== arg.ikey);
+          }
+          return Promise.resolve({ ringing: this.activeRings.length > 0, rings: this.activeRings, firedKeys: this.firedKeys });
+        },
+        startRings(arg) {
+          this.startRingsCalls = (this.startRingsCalls || 0) + 1;
+          if (this.failNextStartRings) {
+            this.failNextStartRings = false;
+            return Promise.reject(new Error('simulated native service start failure'));
+          }
+          let started = 0;
+          for (const r of arg.rings) {
+            if (!this.firedKeys.includes(r.ikey) && !this.activeRings.some((x) => x.ikey === r.ikey)) {
+              this.activeRings.push({ ...r });
+              started++;
+            }
+            if (!this.firedKeys.includes(r.ikey)) this.firedKeys.push(r.ikey);
+          }
+          return Promise.resolve({ started, rings: this.activeRings.map((r) => ({ ...r })), firedKeys: [...this.firedKeys] });
+        },
+        addListener(ev, cb) { this.listeners[ev] = cb; return Promise.resolve({ remove() {} }); }
+      };
+      const lnMock = {
+        cancelled: [], deletedChannels: [],
+        getPending: () => Promise.resolve({ notifications: [{ id: 12345 }] }),
+        cancel: (arg) => { lnMock.cancelled.push(...arg.notifications.map((n) => n.id)); return Promise.resolve(); },
+        deleteChannel: (arg) => { lnMock.deletedChannels.push(arg.id); return Promise.resolve(); }
+      };
+      window.Capacitor = { Plugins: { WBAlarm: window.__wbMock, LocalNotifications: lnMock } };
+      window.WBPlugin = (name) => window.Capacitor.Plugins[name] || null;
+      // 把原生桥里的生产域名请求重定向到本地自检服务，绝不打生产库
+      const origF = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const s = typeof input === 'string' ? input : input.url;
+        if (s.indexOf('https://my-workspace.324614917.xyz') === 0) {
+          return origF(s.replace('https://my-workspace.324614917.xyz', location.origin), init);
+        }
+        return origF(input, init);
+      };
+    })();
+  `);
+  await hN.js(`(() => {
+    const s = document.createElement('script');
+    s.textContent = ${JSON.stringify(nativeAlarmSrc)};
+    document.body.appendChild(s);
+  })()`);
+  await sleep(500);
+
+  check(await hN.js(`!!document.querySelector('header.bar > .native-alarm-bar')`), '原生状态条挂载在 header.bar 内（不破坏静止态网页基线）');
+  check(await hN.js(`(() => {
+    const ln = window.Capacitor.Plugins.LocalNotifications;
+    return ln.cancelled.includes(12345) && ln.deletedChannels.includes('wb-alarm') && ln.deletedChannels.includes('wb-alarm-v2');
+  })()`), '升级首次打开自动清理旧版 LocalNotifications 排程与旧渠道，防新旧双响');
+
+  const pushed = await hN.js(`(() => {
+    const calls = window.__wbMock.setAlarmsCalls;
+    if (!calls.length) return null;
+    const last = calls[calls.length - 1];
+    return last.find((a) => a.ikey === '${ikey}') || null;
+  })()`);
+  check(pushed && pushed.triggerAt === slot.atMs && pushed.title === '原生同步目标卡' && pushed.recId === itemId, '网页 feed 排程按 triggerAt 与 ikey 推入原生 WBAlarm.setAlarms');
+
+  // 试听与保活入口走原生插件
+  await tapTouch(hN, `.native-alarm-bar [data-nab="test"]`);
+  await sleep(250);
+  check(await hN.js(`window.__wbMock.testRings === 1`), '点「试听」调用原生 scheduleTestRing（走与真实闹钟同一原生链路）');
+  await tapTouch(hN, `.native-alarm-bar [data-nab="guard"]`);
+  await sleep(250);
+  check(await hN.js(`window.__wbMock.guardShown === 1`), '点「保活」打开原生后台保活设置菜单');
+
+  // 原生服务正在响铃状态推回网页：前台弹出 ringDialog 且网页不再用 Web Audio 叠响
+  const natRing = { ikey, bid: 'i:' + itemId, kind: 'item', recId: itemId, title: '原生同步目标卡', note: '备注N', timeText: slot.time, dateStr: slot.date, sub: '下午的安排', triggerAt: slot.atMs };
+  await hN.js(`(() => {
+    window.__wbMock.activeRings = [${JSON.stringify(natRing)}];
+    window.__wbMock.listeners.nativeRingStateChanged({ ringing: true, rings: [${JSON.stringify(natRing)}], firedKeys: ['${ikey}'] });
+  })()`);
+  await sleep(150);
+  check(await hN.js(`document.getElementById('ringDialog')?.open && document.querySelector('#ringDialog .ring-title')?.textContent === '原生同步目标卡'`), '原生后台响铃状态回流立即在网页弹出响铃卡（不等网络拉 feed）');
+  check(await hN.js(`!WBAlarm.isSounding()`), '原生响铃时网页不启动 Web Audio，避免双重发声');
+  await hN.js(`window.__ringOkBtnRef = document.querySelector('#ringDialog [data-ract="ok"]')`);
+
+  // 防误关回归：别的实例已响 firedKeys 到达时不能关掉当前正在看的这张响铃卡，也不重复补响
+  const otherTime = pastHHmm(60);
+  const other = await apiJ(hN.BASE, 'POST', '/api/items', { date: slot.date, slot: 'pm', title: '原生已处理别项', alarm: { time: otherTime } });
+  const otherIkey = await hN.js(`'i:${other.body.item.id}@' + WBDomain.alarmDueMs('item', { date: '${slot.date}', alarm: { time: '${otherTime}' } })`);
+  await hN.js(`(() => {
+    window.__wbMock.firedKeys = ['${otherIkey}'];
+    window.__wbMock.listeners.nativeRingStateChanged({ ringing: true, rings: window.__wbMock.activeRings, firedKeys: window.__wbMock.firedKeys });
+  })()`);
+  await hN.js(`WBAlarm.refreshFeedNow()`);
+  await sleep(500);
+  check(await hN.js(`document.getElementById('ringDialog')?.open && document.querySelector('#ringDialog .ring-title')?.textContent === '原生同步目标卡' && !document.querySelector('#ringDialog')?.textContent.includes('原生已处理别项')`), 'firedKeys 去重不误关当前响铃卡，也不让原生已处理项被网页定时器重响');
+
+  // 连续两次相同状态推送 + resize 窗口事件：按钮 DOM 节点引用不变（按下与松手之间不重建节点）
+  await hN.js(`(() => {
+    window.__wbMock.listeners.nativeRingStateChanged({ ringing: true, rings: window.__wbMock.activeRings, firedKeys: window.__wbMock.firedKeys });
+    window.dispatchEvent(new Event('resize'));
+  })()`);
+  await sleep(100);
+  check(await hN.js(`document.querySelector('#ringDialog [data-ract="ok"]') === window.__ringOkBtnRef`), '状态轮询与 resize 不重建未变化的响铃卡按钮（按下松手之间不丢点击）');
+
+  // 「知道了」→ 原生 ringAction(dismiss) 并关闭
+  await tapTouch(hN, `#ringDialog [data-ract="ok"]`);
+  await sleep(150);
+  check(await hN.js(`(() => { const r = window.__wbMock.ringActions; const last = r[r.length - 1]; return last && last.action === 'dismiss' && last.ikey === '${ikey}' && !document.getElementById('ringDialog').open; })()`), '网页点「知道了」回调原生 ringAction(dismiss) 停原生铃声并关窗');
+
+  // 「10 分钟后再响」→ 原生 ringAction(snooze)，推迟交给原生 AlarmManager
+  await hN.js(`(() => {
+    window.__wbMock.activeRings = [${JSON.stringify(natRing)}];
+    window.__wbMock.listeners.nativeRingStateChanged({ ringing: true, rings: [${JSON.stringify(natRing)}], firedKeys: [] });
+  })()`);
+  await sleep(100);
+  await tapTouch(hN, `#ringDialog [data-ract="snooze"]`);
+  await sleep(150);
+  check(await hN.js(`(() => { const r = window.__wbMock.ringActions; const last = r[r.length - 1]; return last && last.action === 'snooze' && last.ikey === '${ikey}' && !document.getElementById('ringDialog').open; })()`), '网页点「10 分钟后再响」回调原生 ringAction(snooze) 走原生定时推迟');
+
+  // 试听项响铃卡不显示「顺手划掉完成」
+  const testRing = { ...natRing, ikey: 'test@123', kind: 'test', recId: '', title: '测试闹钟 · 持续响铃' };
+  await hN.js(`(() => {
+    window.__wbMock.activeRings = [${JSON.stringify(testRing)}];
+    window.__wbMock.listeners.nativeRingStateChanged({ ringing: true, rings: [${JSON.stringify(testRing)}], firedKeys: [] });
+  })()`);
+  await sleep(100);
+  check(await hN.js(`document.getElementById('ringDialog')?.open && !document.querySelector('#ringDialog [data-ract="done"]')`), '试听提醒弹卡时不显示「顺手划掉完成」（没有对应安排可划）');
+  await tapTouch(hN, `#ringDialog [data-ract="ok"]`);
+  await sleep(150);
+
+  // 去重命中场景：原生已在响（started=0 但 active_rings 已含），网页不应叠 Web Audio 兜底声
+  const dupSlot = pastHHmm(40);
+  const dupC = await apiJ(hN.BASE, 'POST', '/api/items', { date: todayStr, slot: 'pm', title: '原生去重命中卡', alarm: { time: dupSlot } });
+  const dupIkey = await hN.js(`'i:${dupC.body.item.id}@' + WBDomain.alarmDueMs('item', { date: '${todayStr}', alarm: { time: '${dupSlot}' } })`);
+  const dupNative = { ikey: dupIkey, bid: `i:${dupC.body.item.id}`, kind: 'item', recId: dupC.body.item.id, title: '原生去重命中卡', note: '', timeText: dupSlot, dateStr: todayStr, sub: '下午的安排', triggerAt: Date.now() - 40000 };
+  await hN.js(`(() => {
+    window.__wbMock.activeRings = [${JSON.stringify(dupNative)}];
+    window.__wbMock.firedKeys = ['${dupIkey}'];
+    window.__wbMock.listeners.nativeRingStateChanged({ ringing: true, rings: [${JSON.stringify(dupNative)}], firedKeys: ['${dupIkey}'] });
+  })()`);
+  await sleep(100);
+  check(await hN.js(`document.getElementById('ringDialog')?.open && !WBAlarm.isSounding()`), '原生已在响的去重命中实例只镜像原生状态，不叠网页铃声');
+  await tapTouch(hN, `#ringDialog [data-ract="ok"]`);
+  await sleep(200);
+
+  // 原生启动失败兜底：startRings 抛异常 → 网页回退循环铃声 + 弹出响铃卡，绝不静默
+  const fbSlot = pastHHmm(50);
+  const fbC = await apiJ(hN.BASE, 'POST', '/api/items', { date: todayStr, slot: 'pm', title: '原生故障兜底验证卡', alarm: { time: fbSlot } });
+  await hN.js(`(() => {
+    window.__wbMock.activeRings = [];
+    window.__wbMock.firedKeys = [];
+    window.__wbMock.failNextStartRings = true;
+  })()`);
+  await hN.js(`WBAlarm.refreshFeedNow()`);
+  await sleep(600);
+  check(await hN.js(`document.getElementById('ringDialog')?.open && document.querySelector('#ringDialog .ring-title')?.textContent === '原生故障兜底验证卡' && WBAlarm.isSounding() === true`), '原生服务启动失败时自动回退网页循环铃声与响铃卡（绝不静默无窗）');
+  await tapTouch(hN, `#ringDialog [data-ract="ok"]`);
+  await sleep(200);
+  check(await hN.js(`WBAlarm.isSounding() === false`), '原生兜底网页铃声在处理后同样立即停止');
+
+  check(hN.errors.length === 0, '原生桥协同全流程无 JS 未捕获异常');
+} finally {
+  await hN.stop();
+}
+
+console.log(`\n总结果：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

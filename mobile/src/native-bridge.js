@@ -30,7 +30,8 @@
 
     return origFetch(API_BASE + u.pathname + u.search, opts).then(function (res) {
       if (method !== 'GET' && method !== 'HEAD' && res.status >= 200 && res.status < 300 && window.WBNativeAlarm) {
-        window.WBNativeAlarm.scheduleSync(1500);
+        // 写成功后立即排程（本地改动已在 onLocalChange 零延迟推过一次，这里是服务端确认后的兜底对齐）
+        window.WBNativeAlarm.scheduleSync(0);
       }
       return res;
     });
@@ -68,7 +69,7 @@
 
       // 从后台切回 App 时顺带同步一次系统闹钟（捕捉在别处/网页上改过的提醒）
       app.addListener('resume', function () {
-        if (window.WBNativeAlarm) window.WBNativeAlarm.scheduleSync(500);
+        if (window.WBNativeAlarm) window.WBNativeAlarm.scheduleSync(0);
       });
     }
 

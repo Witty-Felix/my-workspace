@@ -5,6 +5,8 @@ date: 2026-12-25
 
 # Android 套壳（Capacitor）与跨源白名单
 
+> **修订说明（2026-12-28，ADR-0013）**：本节「系统本地闹钟（`native-alarm.js`）」中基于 `@capacitor/local-notifications` 排程、`wb-alarm-v2` 响铃渠道、前台撤通知交网页 Web Audio 接棒响铃的机制已被 **ADR-0013 原生闹钟引擎**取代（改用原生 `setAlarmClock` + 前台服务 `MediaPlayer` 循环响铃 + `AlarmActivity` 全屏窗）；「10 分钟推迟只存内存」一条在原生壳内也已改为原生持久排程（纯网页仍只存内存）。网络桥、CORS 白名单、注入方式、状态栏安全区、返回键规则继续有效。
+
 ## Context
 
 工作台打包为荣耀100（MagicOS，底层 Android）上的 APK：用 Capacitor 本地打包 `app/public` 副本，数据仍走线上 `https://my-workspace.324614917.xyz`，服务端数据与鉴权模式不变（见 ADR-0004 免登录现状）。
